@@ -1,96 +1,96 @@
+// app/api/workflows/[id]/run/route.ts
+
 import { auth } from "@clerk/nextjs/server";
-import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { orchestratorTask } from "@/lib/execution/trigger-tasks/orchestrator";
 import { graphSchema } from "@/lib/validators/workflow";
-import { executeWorkflow } from "@/lib/execution/engine";
-import { Prisma } from "@prisma/client";
+import { runWorkflowSchema } from "@/lib/validators/run";
+import { sliceGraph, deriveScope } from "@/lib/execution/slice-graph";
+
+import type { WorkflowGraph } from "@/lib/types/workflow";
+import type { BaseNode } from "@/lib/types/node";
 
 export async function POST(
-  _req: Request,
+  req: Request,
   { params }: { params: { id: string } }
 ) {
   const { userId } = await auth();
-  if (!userId)
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (!userId) {
+    return Response.json({ error: "Unauthorized" }, { status: 401 });
+  }
 
+  // Parse + validate request body (nodeIds is optional)
+  const body = await req.json().catch(() => ({}));
+  const parsed = runWorkflowSchema.safeParse(body);
+  if (!parsed.success) {
+    return Response.json({ error: parsed.error.flatten() }, { status: 422 });
+  }
+  const { nodeIds } = parsed.data;
+
+  // Ownership check
   const workflow = await prisma.workflow.findFirst({
     where: { id: params.id, userId },
   });
-  if (!workflow)
-    return NextResponse.json({ error: "Not found" }, { status: 404 });
+  if (!workflow) {
+    return Response.json({ error: "Not found" }, { status: 404 });
+  }
 
-  const graphParse = graphSchema.safeParse(workflow.graph);
-  if (!graphParse.success)
-    return NextResponse.json(
-      { error: "Invalid graph", issues: graphParse.error.issues },
-      { status: 422 }
-    );
+  // Validate graph
+  const graphParsed = graphSchema.safeParse(workflow.graph);
+  if (!graphParsed.success) {
+    return Response.json({ error: graphParsed.error.flatten() }, { status: 422 });
+  }
+  const fullGraph = graphParsed.data as WorkflowGraph;
 
-  // Create the run record immediately so history shows "RUNNING"
+  // Validate that requested nodeIds actually exist in the workflow
+  if (nodeIds) {
+    const knownIds = new Set(fullGraph.nodes.map((n) => n.id));
+    const unknown = nodeIds.filter((id) => !knownIds.has(id));
+    if (unknown.length > 0) {
+      return Response.json(
+        { error: `Unknown node IDs: ${unknown.join(", ")}` },
+        { status: 422 }
+      );
+    }
+  }
+
+  // Derive scope and slice graph
+  const scope = deriveScope(fullGraph, nodeIds);
+  const graph = nodeIds ? sliceGraph(fullGraph, nodeIds) : fullGraph;
+
+  // Create WorkflowRun immediately (history shows in-progress right away)
   const workflowRun = await prisma.workflowRun.create({
     data: {
-      workflowId: params.id,
+      workflowId: workflow.id,
       userId,
-      scope: "FULL",
       status: "RUNNING",
-      graphSnapshot: workflow.graph as object,
+      scope,
+      graphSnapshot: graph, // snapshot of the SLICED graph, not the full one
     },
   });
 
-  const wallStart = Date.now();
+  // Create NodeRun rows for every node in the execution graph
+  await prisma.nodeRun.createMany({
+    data: graph.nodes.map((node: BaseNode) => ({
+      workflowRunId: workflowRun.id,
+      nodeId: node.id,
+      nodeType: node.type,
+      nodeLabel: node.label,
+      status: "RUNNING",
+    })),
+  });
 
-  try {
-    const { result, nodeRuns, hasFailed } = await executeWorkflow(
-      graphParse.data
-    );
+  // Trigger the orchestrator
+  const triggerHandle = await orchestratorTask.trigger({
+    workflowRunId: workflowRun.id,
+    graph,
+  });
 
-    // Persist a NodeRun row for every node that was attempted
-    await prisma.nodeRun.createMany({
-      data: graphParse.data.nodes
-        .filter((node) => nodeRuns[node.id])
-        .map((node) => {
-          const nr = nodeRuns[node.id];
-          return {
-            workflowRunId: workflowRun.id,
-            nodeId: node.id,
-            nodeType: node.type,
-            nodeLabel: node.label,
-            status: nr.status,
-            inputs: nr.inputs as object,
-            outputs: nr.output !== null
-              ? { value: nr.output } as Prisma.InputJsonValue : Prisma.JsonNull,
-            error: nr.error ?? null,
-            startedAt: nr.startedAt,
-            completedAt: nr.completedAt,
-            durationMs: nr.durationMs,
-          };
-        }),
-    });
+  // Persist the Trigger.dev run handle for status polling
+  await prisma.workflowRun.update({
+    where: { id: workflowRun.id },
+    data: { triggerRunId: triggerHandle.id },
+  });
 
-    const durationMs = Date.now() - wallStart;
-
-    await prisma.workflowRun.update({
-      where: { id: workflowRun.id },
-      data: {
-        status: hasFailed ? "PARTIAL" : "SUCCESS",
-        completedAt: new Date(),
-        durationMs,
-      },
-    });
-
-    return NextResponse.json({ result, runId: workflowRun.id });
-  } catch (err) {
-    await prisma.workflowRun.update({
-      where: { id: workflowRun.id },
-      data: {
-        status: "FAILED",
-        completedAt: new Date(),
-        durationMs: Date.now() - wallStart,
-      },
-    });
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Execution failed" },
-      { status: 500 }
-    );
-  }
+  return Response.json({ runId: workflowRun.id, scope });
 }

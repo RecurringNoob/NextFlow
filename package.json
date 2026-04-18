@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@clerk/nextjs": "^7.2.2",
+    "@google/generative-ai": "^0.24.1",
     "@prisma/client": "^6.19.3",
     "@trigger.dev/sdk": "^4.4.4",
     "lucide-react": "^1.8.0",
