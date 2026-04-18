@@ -20,52 +20,17 @@ interface NodeTypeItem {
   label: string;
   icon: React.ReactNode;
   color: string;
+  bgColor: string;
   description: string;
 }
 
 const NODE_TYPES: NodeTypeItem[] = [
-  {
-    type: "TEXT",
-    label: "Text",
-    icon: <Type size={14} />,
-    color: "text-blue-400",
-    description: "Static text input",
-  },
-  {
-    type: "UPLOAD_IMAGE",
-    label: "Upload Image",
-    icon: <Image size={14} />,
-    color: "text-green-400",
-    description: "JPG, PNG, WebP",
-  },
-  {
-    type: "UPLOAD_VIDEO",
-    label: "Upload Video",
-    icon: <Video size={14} />,
-    color: "text-orange-400",
-    description: "MP4, MOV, WebM",
-  },
-  {
-    type: "LLM",
-    label: "Run Any LLM",
-    icon: <Cpu size={14} />,
-    color: "text-purple-400",
-    description: "Gemini, GPT, Claude",
-  },
-  {
-    type: "CROP_IMAGE",
-    label: "Crop Image",
-    icon: <Crop size={14} />,
-    color: "text-yellow-400",
-    description: "FFmpeg crop",
-  },
-  {
-    type: "EXTRACT_FRAME",
-    label: "Extract Frame",
-    icon: <Film size={14} />,
-    color: "text-pink-400",
-    description: "Video → image",
-  },
+  { type: "TEXT", label: "Text", icon: <Type size={13} />, color: "text-blue-400", bgColor: "bg-blue-500/10 group-hover:bg-blue-500/15", description: "Static text input" },
+  { type: "UPLOAD_IMAGE", label: "Upload Image", icon: <Image size={13} />, color: "text-green-400", bgColor: "bg-green-500/10 group-hover:bg-green-500/15", description: "JPG, PNG, WebP" },
+  { type: "UPLOAD_VIDEO", label: "Upload Video", icon: <Video size={13} />, color: "text-orange-400", bgColor: "bg-orange-500/10 group-hover:bg-orange-500/15", description: "MP4, MOV, WebM" },
+  { type: "LLM", label: "Run Any LLM", icon: <Cpu size={13} />, color: "text-purple-400", bgColor: "bg-purple-500/10 group-hover:bg-purple-500/15", description: "Gemini, GPT, Claude" },
+  { type: "CROP_IMAGE", label: "Crop Image", icon: <Crop size={13} />, color: "text-yellow-400", bgColor: "bg-yellow-500/10 group-hover:bg-yellow-500/15", description: "FFmpeg crop" },
+  { type: "EXTRACT_FRAME", label: "Extract Frame", icon: <Film size={13} />, color: "text-pink-400", bgColor: "bg-pink-500/10 group-hover:bg-pink-500/15", description: "Video → image" },
 ];
 
 interface LeftSidebarProps {
@@ -85,97 +50,113 @@ export default function LeftSidebar({ collapsed, onToggle, onAddNode }: LeftSide
 
   return (
     <div
-      className={`relative flex flex-col border-r border-white/[0.06] bg-[#0f0f0f] transition-all duration-200 shrink-0 ${collapsed ? "w-12" : "w-56"
+      className={`relative flex flex-col border-r border-white/[0.06] bg-[#0f0f0f] shrink-0 overflow-visible transition-[width] duration-200 ease-in-out ${collapsed ? "w-12" : "w-56"
         }`}
     >
-      {/* Toggle button */}
       <button
         onClick={onToggle}
-        className="absolute -right-3 top-4 z-20 w-6 h-6 rounded-full bg-[#1a1a1a] border border-white/[0.1] flex items-center justify-center text-white/40 hover:text-white/80 transition-colors"
+        className="absolute -right-3 top-[18px] z-20 w-6 h-6 rounded-full bg-[#1c1c1c] border border-white/[0.1] flex items-center justify-center text-white/35 hover:text-white/70 hover:bg-[#252525] transition-all duration-150 shadow-md"
       >
-        {collapsed ? <ChevronRight size={11} /> : <ChevronLeft size={11} />}
+        {collapsed ? <ChevronRight size={10} /> : <ChevronLeft size={10} />}
       </button>
 
       {collapsed ? (
-        /* Collapsed: icon-only mode */
-        <div className="flex flex-col items-center gap-1 pt-3 px-1">
-          <button className="w-9 h-9 rounded-lg flex items-center justify-center text-white/40 hover:text-white/80 hover:bg-white/[0.06] transition-colors">
-            <Home size={15} />
+        <div className="flex flex-col items-center gap-0.5 pt-2.5 px-1.5">
+          <button
+            title="Home"
+            className="w-9 h-9 rounded-lg flex items-center justify-center text-white/35 hover:text-white/70 hover:bg-white/[0.05] transition-all duration-150"
+          >
+            <Home size={14} />
           </button>
-          <div className="w-6 h-px bg-white/[0.06] my-1" />
+
+          <div className="w-5 h-px bg-white/[0.07] my-1" />
+
           {NODE_TYPES.map((n) => (
             <button
               key={n.type}
               title={n.label}
               onClick={() => onAddNode?.(n.type)}
-              className={`w-9 h-9 rounded-lg flex items-center justify-center hover:bg-white/[0.06] transition-colors ${n.color}`}
+              className={`w-9 h-9 rounded-lg flex items-center justify-center hover:bg-white/[0.06] transition-all duration-150 ${n.color}`}
             >
               {n.icon}
             </button>
           ))}
         </div>
       ) : (
-        /* Expanded mode */
         <>
-          {/* Nav icons */}
-          <div className="flex items-center gap-1 px-3 pt-3 pb-2">
-            <button className="w-7 h-7 rounded-lg flex items-center justify-center text-white/40 hover:text-white/70 hover:bg-white/[0.06] transition-colors">
+          <div className="flex items-center gap-1 px-2.5 pt-2.5 pb-2">
+            <button
+              title="Home"
+              className="w-7 h-7 rounded-lg flex items-center justify-center text-white/35 hover:text-white/60 hover:bg-white/[0.05] transition-all duration-150"
+            >
               <Home size={13} />
             </button>
-            <button className="w-7 h-7 rounded-lg flex items-center justify-center text-white/40 hover:text-white/70 hover:bg-white/[0.06] transition-colors">
+            <button
+              title="Workflows"
+              className="w-7 h-7 rounded-lg flex items-center justify-center text-white/35 hover:text-white/60 hover:bg-white/[0.05] transition-all duration-150"
+            >
               <Zap size={13} />
             </button>
           </div>
 
-          {/* Search */}
-          <div className="px-3 pb-2">
-            <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-white/[0.05] border border-white/[0.06]">
-              <Search size={11} className="text-white/30 shrink-0" />
+          <div className="px-2.5 pb-2">
+            <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-white/[0.04] border border-white/[0.06] focus-within:border-white/[0.12] focus-within:bg-white/[0.06] transition-all duration-150">
+              <Search size={11} className="text-white/25 shrink-0" />
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search nodes..."
-                className="bg-transparent text-white/70 text-xs outline-none w-full placeholder:text-white/25"
+                placeholder="Search nodes…"
+                className="bg-transparent text-white/70 text-xs outline-none w-full placeholder:text-white/22 leading-none"
               />
             </div>
           </div>
 
-          {/* Quick Access label */}
-          <div className="px-3 pb-1.5">
-            <span className="text-[10px] font-medium text-white/25 uppercase tracking-wider">
+          <div className="px-3 pb-1">
+            <span className="text-[10px] font-semibold text-white/22 uppercase tracking-widest">
               Quick Access
             </span>
           </div>
 
-          {/* Node type buttons */}
-          <div className="flex-1 overflow-y-auto px-2 pb-3 space-y-0.5">
+          <div className="flex-1 overflow-y-auto px-1.5 pb-3 space-y-px">
             {filtered.map((item) => (
               <button
                 key={item.type}
                 onClick={() => onAddNode?.(item.type)}
-                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg hover:bg-white/[0.06] transition-colors group text-left"
                 draggable
                 onDragStart={(e) => {
                   e.dataTransfer.setData("nodeType", item.type);
+                  e.dataTransfer.effectAllowed = "copy";
                 }}
+                className="group w-full flex items-center gap-2.5 px-2 py-2 rounded-lg hover:bg-white/[0.08] hover:shadow-[0_2px_10px_rgba(0,0,0,0.4)] active:bg-white/[0.08] transition-all duration-100 text-left cursor-grab active:cursor-grabbing"
               >
                 <div
-                  className={`w-6 h-6 rounded-md flex items-center justify-center bg-white/[0.05] group-hover:bg-white/[0.08] transition-colors shrink-0 ${item.color}`}
+                  className={`w-[26px] h-[26px] rounded-md flex items-center justify-center shrink-0 transition-all duration-150 ${item.bgColor} ${item.color}`}
                 >
                   {item.icon}
                 </div>
-                <div className="min-w-0">
-                  <div className="text-xs text-white/75 font-medium leading-none mb-0.5 truncate">
+
+                <div className="min-w-0 flex-1">
+                  <div className="text-[12px] text-white/70 group-hover:text-white/85 font-medium leading-none mb-[3px] truncate transition-colors duration-100">
                     {item.label}
                   </div>
-                  <div className="text-[10px] text-white/30 leading-none truncate">
+                  <div className="text-[10px] text-white/28 group-hover:text-white/38 leading-none truncate transition-colors duration-100">
                     {item.description}
                   </div>
                 </div>
+
+                <div className="opacity-0 group-hover:opacity-100 transition-opacity duration-150 shrink-0">
+                  <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
+                    <circle cx="3" cy="3" r="1" fill="rgba(255,255,255,0.2)" />
+                    <circle cx="7" cy="3" r="1" fill="rgba(255,255,255,0.2)" />
+                    <circle cx="3" cy="7" r="1" fill="rgba(255,255,255,0.2)" />
+                    <circle cx="7" cy="7" r="1" fill="rgba(255,255,255,0.2)" />
+                  </svg>
+                </div>
               </button>
             ))}
+
             {filtered.length === 0 && (
-              <p className="text-[11px] text-white/25 px-2 py-3 text-center">
+              <p className="text-[11px] text-white/20 px-2 py-4 text-center">
                 No nodes found
               </p>
             )}

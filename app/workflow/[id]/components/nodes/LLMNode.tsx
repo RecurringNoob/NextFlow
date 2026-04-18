@@ -12,10 +12,14 @@ const LLM_MODELS = [
 ];
 
 export default function LLMNode({ data }: NodeProps<NodeData>) {
+  const wired = new Set(data.connectedHandles ?? []);
+  const systemWired = wired.has("system_prompt");
+  const messageWired = wired.has("user_message");
+
   return (
     <BaseNodeWrapper
       label="Run LLM"
-      typeLabel="Run LLM"
+      typeLabel="LLM"
       accentColor="bg-purple-400"
       output={data.output}
       width={260}
@@ -27,6 +31,7 @@ export default function LLMNode({ data }: NodeProps<NodeData>) {
       ]}
     >
       <div className="space-y-2">
+        {/* Model selector */}
         <select
           className="w-full text-xs text-white/70 bg-white/[0.05] rounded-lg px-2 py-1.5 border border-white/[0.06] outline-none focus:border-purple-500/50"
           value={(data.config?.model as string) ?? LLM_MODELS[0]}
@@ -35,29 +40,51 @@ export default function LLMNode({ data }: NodeProps<NodeData>) {
           }
         >
           {LLM_MODELS.map((m) => (
-            <option key={m} value={m} className="bg-[#1a1a1a]">
-              {m}
-            </option>
+            <option key={m} value={m} className="bg-[#1a1a1a]">{m}</option>
           ))}
         </select>
 
-        <textarea
-          className="w-full text-xs text-white/80 bg-white/[0.04] rounded-lg p-2 outline-none resize-none border border-white/[0.06] focus:border-purple-500/50 placeholder:text-white/20"
-          placeholder="User message (or connect a Text node)..."
-          rows={3}
-          value={(data.config?.userMessage as string) ?? ""}
-          onChange={(e) =>
-            data.onChange?.(data.id, { ...data.config, userMessage: e.target.value })
-          }
-        />
-      </div>
+        {/* System prompt — only show when not wired */}
+        {systemWired ? (
+          <WiredField label="system prompt" color="text-purple-400/60" />
+        ) : (
+          <textarea
+            className="w-full text-xs text-white/80 bg-white/[0.04] rounded-lg p-2 outline-none resize-none border border-white/[0.06] focus:border-purple-500/50 placeholder:text-white/20"
+            placeholder="System prompt (optional)..."
+            rows={2}
+            value={(data.config?.systemPrompt as string) ?? ""}
+            onChange={(e) =>
+              data.onChange?.(data.id, { ...data.config, systemPrompt: e.target.value })
+            }
+          />
+        )}
 
-      {/* Handle labels on the left */}
-      <div className="absolute left-[-68px] top-10 flex flex-col gap-[14px] text-right pointer-events-none">
-        <span className="text-[9px] text-white/25">system</span>
-        <span className="text-[9px] text-white/25">message</span>
-        <span className="text-[9px] text-white/25">images</span>
+        {/* User message — only show when not wired */}
+        {messageWired ? (
+          <WiredField label="user message" color="text-purple-300/60" />
+        ) : (
+          <textarea
+            className="w-full text-xs text-white/80 bg-white/[0.04] rounded-lg p-2 outline-none resize-none border border-white/[0.06] focus:border-purple-500/50 placeholder:text-white/20"
+            placeholder="User message (or connect a Text node)..."
+            rows={3}
+            value={(data.config?.userMessage as string) ?? ""}
+            onChange={(e) =>
+              data.onChange?.(data.id, { ...data.config, userMessage: e.target.value })
+            }
+          />
+        )}
       </div>
     </BaseNodeWrapper>
+  );
+}
+
+function WiredField({ label, color }: { label: string; color: string }) {
+  return (
+    <div className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg border border-white/[0.04] bg-white/[0.02]`}>
+      <div className="w-1 h-1 rounded-full bg-purple-400/50 shrink-0" />
+      <span className={`text-[10px] ${color} italic`}>
+        {label} connected
+      </span>
+    </div>
   );
 }
