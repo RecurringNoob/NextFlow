@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ChevronRight,
   ChevronDown,
@@ -11,6 +11,7 @@ import {
   History,
   Clock4,
   AlertCircle,
+  RefreshCw,
 } from "lucide-react";
 
 interface NodeRunRecord {
@@ -38,7 +39,7 @@ interface RightSidebarProps {
   onToggle: () => void;
 }
 
-// ── Status helpers ──────────────────────────────────────────────────────────
+// ── Status helpers ────────────────────────────────────────────────────────────
 
 function StatusIcon({ status, size = 12 }: { status: string; size?: number }) {
   if (status === "success")
@@ -46,8 +47,9 @@ function StatusIcon({ status, size = 12 }: { status: string; size?: number }) {
   if (status === "failed")
     return <XCircle size={size} className="text-red-400 shrink-0" />;
   if (status === "running")
-    return <Loader2 size={size} className="text-amber-400 shrink-0 animate-spin" />;
-  // partial
+    return (
+      <Loader2 size={size} className="text-amber-400 shrink-0 animate-spin" />
+    );
   return <AlertCircle size={size} className="text-amber-400 shrink-0" />;
 }
 
@@ -89,14 +91,19 @@ function formatRelativeTime(iso: string) {
   if (min < 60) return `${min}m ago`;
   const hr = Math.floor(min / 60);
   if (hr < 24) return `${hr}h ago`;
-  return new Date(iso).toLocaleDateString([], { month: "short", day: "numeric" });
+  return new Date(iso).toLocaleDateString([], {
+    month: "short",
+    day: "numeric",
+  });
 }
 
 function formatTime(iso: string) {
-  return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return new Date(iso).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 }
 
-// Node type accent colors (matches left sidebar)
 const NODE_COLORS: Record<string, string> = {
   TEXT: "text-blue-400",
   INPUT: "text-blue-400",
@@ -108,9 +115,9 @@ const NODE_COLORS: Record<string, string> = {
   OUTPUT: "text-slate-400",
 };
 
-// ── Run entry card ──────────────────────────────────────────────────────────
+// ── Run entry ─────────────────────────────────────────────────────────────────
 
-function RunEntry({ run, index }: { run: WorkflowRunRecord; index: number }) {
+function RunEntry({ run }: { run: WorkflowRunRecord }) {
   const [expanded, setExpanded] = useState(false);
   const duration = formatDuration(run.durationMs);
   const nodeCount = run.nodeRuns?.length ?? 0;
@@ -122,19 +129,15 @@ function RunEntry({ run, index }: { run: WorkflowRunRecord; index: number }) {
           : "border-white/[0.06] hover:border-white/[0.1] bg-transparent"
         }`}
     >
-      {/* ── Header row ── */}
       <button
         onClick={() => setExpanded((v) => !v)}
         className="w-full flex items-start gap-2.5 px-3 py-2.5 text-left"
       >
-        {/* Status icon — aligned to first line */}
         <div className="pt-px">
           <StatusIcon status={run.status} />
         </div>
 
-        {/* Main content */}
         <div className="flex-1 min-w-0">
-          {/* Pills row */}
           <div className="flex items-center gap-1.5 flex-wrap mb-1">
             <StatusPill status={run.status} />
             <ScopePill scope={run.scope} />
@@ -145,7 +148,6 @@ function RunEntry({ run, index }: { run: WorkflowRunRecord; index: number }) {
             )}
           </div>
 
-          {/* Timestamp */}
           <div className="flex items-center gap-1 text-[10px] text-white/25">
             <Clock4 size={9} className="shrink-0" />
             <span>{formatRelativeTime(run.createdAt)}</span>
@@ -154,13 +156,14 @@ function RunEntry({ run, index }: { run: WorkflowRunRecord; index: number }) {
             {nodeCount > 0 && (
               <>
                 <span className="text-white/15">·</span>
-                <span>{nodeCount} node{nodeCount !== 1 ? "s" : ""}</span>
+                <span>
+                  {nodeCount} node{nodeCount !== 1 ? "s" : ""}
+                </span>
               </>
             )}
           </div>
         </div>
 
-        {/* Chevron */}
         <div className="pt-0.5 shrink-0">
           {expanded ? (
             <ChevronDown size={11} className="text-white/25" />
@@ -170,7 +173,6 @@ function RunEntry({ run, index }: { run: WorkflowRunRecord; index: number }) {
         </div>
       </button>
 
-      {/* ── Expanded: node-level details ── */}
       {expanded && run.nodeRuns && run.nodeRuns.length > 0 && (
         <div className="border-t border-white/[0.06] px-2.5 py-2 space-y-px">
           {run.nodeRuns.map((nr, i) => {
@@ -178,21 +180,21 @@ function RunEntry({ run, index }: { run: WorkflowRunRecord; index: number }) {
             const accentColor = NODE_COLORS[nr.nodeType] ?? "text-white/40";
 
             return (
-              <div key={nr.nodeId} className="relative flex items-start gap-2 py-1.5 px-1">
-                {/* Tree line */}
+              <div
+                key={nr.nodeId}
+                className="relative flex items-start gap-2 py-1.5 px-1"
+              >
                 {!isLast && (
                   <div className="absolute left-[13px] top-[20px] bottom-0 w-px bg-white/[0.06]" />
                 )}
-
-                {/* Status dot */}
                 <div className="pt-px shrink-0">
                   <StatusIcon status={nr.status} size={11} />
                 </div>
-
-                {/* Content */}
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-1.5">
-                    <span className={`text-[11px] font-medium truncate ${accentColor}`}>
+                    <span
+                      className={`text-[11px] font-medium truncate ${accentColor}`}
+                    >
                       {nr.nodeType}
                     </span>
                     <span className="text-[10px] text-white/20 font-mono shrink-0">
@@ -204,15 +206,11 @@ function RunEntry({ run, index }: { run: WorkflowRunRecord; index: number }) {
                       </span>
                     )}
                   </div>
-
-                  {/* Output preview */}
                   {nr.output != null && (
                     <p className="text-[10px] text-white/35 mt-0.5 truncate">
                       → {String(nr.output).slice(0, 72)}
                     </p>
                   )}
-
-                  {/* Error */}
                   {nr.error && (
                     <p className="text-[10px] text-red-400/60 mt-0.5 truncate">
                       ✕ {nr.error}
@@ -228,28 +226,86 @@ function RunEntry({ run, index }: { run: WorkflowRunRecord; index: number }) {
   );
 }
 
-// ── Main sidebar ────────────────────────────────────────────────────────────
+// ── Main sidebar ──────────────────────────────────────────────────────────────
 
-export default function RightSidebar({ workflowId, collapsed, onToggle }: RightSidebarProps) {
+export default function RightSidebar({
+  workflowId,
+  collapsed,
+  onToggle,
+}: RightSidebarProps) {
   const [runs, setRuns] = useState<WorkflowRunRecord[]>([]);
   const [loading, setLoading] = useState(false);
+  const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // ✅ FIX: fetchRuns extracted so it can be called manually and by polling
+  async function fetchRuns() {
+    try {
+      const r = await fetch(`/api/workflows/${workflowId}/runs`);
+      const data = await r.json();
+      setRuns(Array.isArray(data) ? data : []);
+      return Array.isArray(data) ? data : [];
+    } catch {
+      return [];
+    }
+  }
+
+  // ✅ FIX: Poll while any run is in "running" state, stop when all settled
+  function startPolling() {
+    if (pollingRef.current) return; // already polling
+    pollingRef.current = setInterval(async () => {
+      const latest = await fetchRuns();
+      const hasRunning = latest.some(
+        (r: WorkflowRunRecord) => r.status === "running"
+      );
+      if (!hasRunning) stopPolling();
+    }, 2000);
+  }
+
+  function stopPolling() {
+    if (pollingRef.current) {
+      clearInterval(pollingRef.current);
+      pollingRef.current = null;
+    }
+  }
+
+  useEffect(() => () => stopPolling(), []);
 
   useEffect(() => {
-    if (collapsed) return;
+    if (collapsed) {
+      stopPolling();
+      return;
+    }
     setLoading(true);
-    fetch(`/api/workflows/${workflowId}/runs`)
-      .then((r) => r.json())
-      .then((data) => setRuns(Array.isArray(data) ? data : []))
-      .catch(() => setRuns([]))
+    fetchRuns()
+      .then((data) => {
+        const hasRunning = data.some(
+          (r: WorkflowRunRecord) => r.status === "running"
+        );
+        if (hasRunning) startPolling();
+      })
       .finally(() => setLoading(false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workflowId, collapsed]);
+
+  function handleManualRefresh() {
+    setLoading(true);
+    fetchRuns()
+      .then((data) => {
+        const hasRunning = data.some(
+          (r: WorkflowRunRecord) => r.status === "running"
+        );
+        if (hasRunning) startPolling();
+        else stopPolling();
+      })
+      .finally(() => setLoading(false));
+  }
 
   return (
     <div
       className={`relative flex flex-col border-l border-white/[0.06] bg-[#0f0f0f] shrink-0 transition-[width] duration-200 ease-in-out ${collapsed ? "w-12" : "w-60"
         }`}
     >
-      {/* ── Toggle ─────────────────────────────────────────────────────── */}
+      {/* Toggle */}
       <button
         onClick={onToggle}
         className="absolute -left-3 top-[18px] z-20 w-6 h-6 rounded-full bg-[#1c1c1c] border border-white/[0.1] flex items-center justify-center text-white/35 hover:text-white/70 hover:bg-[#252525] transition-all duration-150 shadow-md"
@@ -257,28 +313,38 @@ export default function RightSidebar({ workflowId, collapsed, onToggle }: RightS
         {collapsed ? <ChevronLeft size={10} /> : <ChevronRight size={10} />}
       </button>
 
-      {/* ── Collapsed ──────────────────────────────────────────────────── */}
       {collapsed ? (
         <div className="flex flex-col items-center pt-2.5">
           <button
             title="Run History"
+            onClick={onToggle}
             className="w-9 h-9 rounded-lg flex items-center justify-center text-white/35 hover:text-white/70 hover:bg-white/[0.05] transition-all duration-150"
           >
             <History size={14} />
           </button>
         </div>
       ) : (
-        /* ── Expanded ──────────────────────────────────────────────────── */
         <>
           {/* Header */}
           <div className="flex items-center gap-2 px-3 h-11 border-b border-white/[0.06] shrink-0">
             <History size={13} className="text-white/35" />
-            <span className="text-xs font-semibold text-white/55 tracking-wide">Run History</span>
+            <span className="text-xs font-semibold text-white/55 tracking-wide flex-1">
+              Run History
+            </span>
+            {/* ✅ FIX: Manual refresh button */}
+            <button
+              onClick={handleManualRefresh}
+              title="Refresh history"
+              className={`w-6 h-6 rounded-md flex items-center justify-center text-white/25 hover:text-white/60 hover:bg-white/[0.05] transition-all duration-150 ${loading ? "animate-spin" : ""
+                }`}
+            >
+              <RefreshCw size={11} />
+            </button>
           </div>
 
           {/* Runs list */}
           <div className="flex-1 overflow-y-auto p-2 space-y-1.5">
-            {loading ? (
+            {loading && runs.length === 0 ? (
               <div className="flex items-center justify-center pt-10">
                 <Loader2 size={15} className="text-white/15 animate-spin" />
               </div>
@@ -287,13 +353,17 @@ export default function RightSidebar({ workflowId, collapsed, onToggle }: RightS
                 <div className="w-9 h-9 rounded-xl bg-white/[0.03] border border-white/[0.06] flex items-center justify-center">
                   <History size={16} className="text-white/15" />
                 </div>
-                <p className="text-[11px] text-white/22 text-center">No runs yet</p>
+                <p className="text-[11px] text-white/22 text-center">
+                  No runs yet
+                </p>
                 <p className="text-[10px] text-white/15 text-center leading-relaxed px-4">
-                  Run the workflow<br />to see history here
+                  Run the workflow
+                  <br />
+                  to see history here
                 </p>
               </div>
             ) : (
-              runs.map((run, i) => <RunEntry key={run.id} run={run} index={i} />)
+              runs.map((run) => <RunEntry key={run.id} run={run} />)
             )}
           </div>
         </>

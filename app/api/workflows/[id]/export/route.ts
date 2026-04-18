@@ -28,7 +28,7 @@ import { prisma } from "@/lib/prisma";
 
 export async function GET(
   _req: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   // 1. Auth
   const { userId } = await auth();
@@ -36,9 +36,11 @@ export async function GET(
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  const { id } = await params;
+
   // 2. Ownership check
   const workflow = await prisma.workflow.findFirst({
-    where: { id: params.id, userId },
+    where: { id, userId },
   });
   if (!workflow) {
     return NextResponse.json({ error: "Workflow not found" }, { status: 404 });

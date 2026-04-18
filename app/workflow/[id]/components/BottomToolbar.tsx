@@ -18,6 +18,7 @@ import {
   Cpu,
   Crop,
   Film,
+  Zap,
 } from "lucide-react";
 import { useState, useRef, useEffect } from "react";
 
@@ -51,7 +52,8 @@ const TOOLS: ToolDef[] = [
 interface BottomToolbarProps {
   onUndo: () => void;
   onRedo: () => void;
-  onRun: () => void;
+  /** Called with no args for full run; called with nodeIds for selective run */
+  onRun: (nodeIds?: string[]) => void;
   isRunning: boolean;
   canUndo: boolean;
   canRedo: boolean;
@@ -59,6 +61,10 @@ interface BottomToolbarProps {
   toolMode: ToolMode;
   onToolModeChange: (mode: ToolMode) => void;
   onDuplicate: () => void;
+  /** Number of currently selected nodes — drives the split-run UI */
+  selectedCount: number;
+  /** IDs of currently selected nodes — passed back to onRun for selective execution */
+  selectedNodeIds: string[];
 }
 
 export default function BottomToolbar({
@@ -72,6 +78,8 @@ export default function BottomToolbar({
   toolMode,
   onToolModeChange,
   onDuplicate,
+  selectedCount,
+  selectedNodeIds,
 }: BottomToolbarProps) {
   const [showNodeMenu, setShowNodeMenu] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
@@ -89,16 +97,15 @@ export default function BottomToolbar({
   }, [showNodeMenu]);
 
   function handleCopyClick() {
-    if (toolMode === "copy") {
-      onDuplicate();
-    } else {
-      onToolModeChange("copy");
-    }
+    if (toolMode === "copy") onDuplicate();
+    else onToolModeChange("copy");
   }
+
+  const hasSelection = selectedCount > 0;
 
   return (
     <>
-      {/* Undo / Redo / Shortcuts */}
+      {/* ── Bottom-left: Undo / Redo / Shortcuts ─────────────────────────── */}
       <div className="absolute bottom-[52px] left-4 z-20 flex items-center gap-1">
         <ToolBtn title="Undo (⌘Z)" onClick={onUndo} disabled={!canUndo}>
           <Undo2 size={13} />
@@ -153,7 +160,7 @@ export default function BottomToolbar({
         </div>
       </div>
 
-      {/* Center pill */}
+      {/* ── Bottom-center: Main tool pill ─────────────────────────────────── */}
       <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20">
         <div className="flex items-center gap-0.5 px-1.5 py-1.5 rounded-2xl bg-[#141414] border border-white/[0.08] shadow-2xl shadow-black/60">
 
@@ -163,8 +170,8 @@ export default function BottomToolbar({
               onClick={() => setShowNodeMenu((v) => !v)}
               title="Add node"
               className={`w-8 h-8 rounded-[10px] flex items-center justify-center transition-all duration-150 mr-0.5 ${showNodeMenu
-                ? "bg-white/[0.15] text-white"
-                : "bg-white/[0.07] hover:bg-white/[0.12] text-white/70 hover:text-white"
+                  ? "bg-white/[0.15] text-white"
+                  : "bg-white/[0.07] hover:bg-white/[0.12] text-white/70 hover:text-white"
                 }`}
             >
               <Plus size={15} />
@@ -196,6 +203,7 @@ export default function BottomToolbar({
 
           <div className="w-px h-5 bg-white/[0.08] mx-0.5" />
 
+          {/* Tool mode buttons */}
           {TOOLS.map((tool) => {
             const active = toolMode === tool.id;
             return (
@@ -204,8 +212,8 @@ export default function BottomToolbar({
                 title={`${tool.title} (${tool.shortcut}) — ${tool.description}`}
                 onClick={tool.id === "copy" ? handleCopyClick : () => onToolModeChange(tool.id)}
                 className={`relative w-8 h-8 rounded-[10px] flex items-center justify-center transition-all duration-100 ${active
-                  ? "bg-white/[0.13] text-white shadow-sm"
-                  : "text-white/35 hover:text-white/65 hover:bg-white/[0.06]"
+                    ? "bg-white/[0.13] text-white shadow-sm"
+                    : "text-white/35 hover:text-white/65 hover:bg-white/[0.06]"
                   }`}
               >
                 {tool.icon}
@@ -218,14 +226,31 @@ export default function BottomToolbar({
         </div>
       </div>
 
-      {/* ✨ UPGRADE: Premium Run button */}
-      <div className="absolute bottom-4 right-4 z-20">
+      {/* ── Bottom-right: Run button (split when nodes selected) ─────────── */}
+      <div className="absolute bottom-4 right-4 z-20 flex flex-col items-end gap-1.5">
+
+        {/* "Run Selected" secondary button — only visible when nodes are selected */}
+        {hasSelection && !isRunning && (
+          <button
+            onClick={() => onRun(selectedNodeIds)}
+            className="flex items-center gap-1.5 px-3 h-7 rounded-lg text-white text-[11px] font-medium
+                       bg-white/[0.07] hover:bg-white/[0.12] border border-white/[0.1] hover:border-purple-500/40
+                       transition-all duration-150 shadow-sm"
+            title={`Run only the ${selectedCount} selected node${selectedCount !== 1 ? "s" : ""} (and their upstream dependencies)`}
+          >
+            <Zap size={10} className="text-purple-400" />
+            Run selected ({selectedCount})
+          </button>
+        )}
+
+        {/* Primary run button */}
         <button
-          onClick={onRun}
+          onClick={() => onRun()}
           disabled={isRunning}
-          className={`relative flex items-center gap-2 px-4 h-9 rounded-xl text-white text-xs font-semibold transition-all duration-200 overflow-hidden ${isRunning
-            ? "bg-purple-700/70 cursor-not-allowed shadow-purple-900/20"
-            : "bg-gradient-to-r from-[#8b5cf6] to-[#a78bfa] hover:brightness-110 shadow-[0_0_25px_rgba(139,92,246,0.5)] hover:shadow-[0_0_30px_rgba(139,92,246,0.7)]"
+          className={`relative flex items-center gap-2 px-4 h-9 rounded-xl text-white text-xs font-semibold
+                      transition-all duration-200 overflow-hidden ${isRunning
+              ? "bg-purple-700/70 cursor-not-allowed shadow-purple-900/20"
+              : "bg-gradient-to-r from-[#8b5cf6] to-[#a78bfa] hover:brightness-110 shadow-[0_0_25px_rgba(139,92,246,0.5)] hover:shadow-[0_0_30px_rgba(139,92,246,0.7)]"
             }`}
         >
           {/* Shimmer overlay */}
@@ -235,23 +260,23 @@ export default function BottomToolbar({
           {isRunning ? (
             <><Loader2 size={12} className="animate-spin" /><span>Running…</span></>
           ) : (
-            <><Play size={12} fill="white" /><span>Run</span></>
+            <><Play size={12} fill="white" /><span>Run{hasSelection ? " all" : ""}</span></>
           )}
         </button>
       </div>
 
       <style>{`
         @keyframes shimmer {
-          0% { transform: translateX(-100%); }
+          0%   { transform: translateX(-100%); }
           100% { transform: translateX(100%); }
         }
-        .animate-shimmer {
-          animation: shimmer 1.5s infinite;
-        }
+        .animate-shimmer { animation: shimmer 1.5s infinite; }
       `}</style>
     </>
   );
 }
+
+// ── Shared icon button ────────────────────────────────────────────────────────
 
 function ToolBtn({
   children,
@@ -271,9 +296,10 @@ function ToolBtn({
       title={title}
       onClick={onClick}
       disabled={disabled}
-      className={`w-8 h-8 rounded-lg border flex items-center justify-center transition-all duration-150 disabled:opacity-20 disabled:cursor-not-allowed ${active
-        ? "bg-white/[0.10] border-white/[0.12] text-white/70"
-        : "bg-[#141414] border-white/[0.08] text-white/35 hover:text-white/65 hover:bg-[#1c1c1c]"
+      className={`w-8 h-8 rounded-lg border flex items-center justify-center transition-all duration-150
+                  disabled:opacity-20 disabled:cursor-not-allowed ${active
+          ? "bg-white/[0.10] border-white/[0.12] text-white/70"
+          : "bg-[#141414] border-white/[0.08] text-white/35 hover:text-white/65 hover:bg-[#1c1c1c]"
         }`}
     >
       {children}

@@ -4,22 +4,24 @@ import { prisma } from "@/lib/prisma";
 
 export async function GET(
   _req: Request,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   const { userId } = await auth();
   if (!userId)
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
+  const { id } = await params;
+
   // Ownership check
   const workflow = await prisma.workflow.findFirst({
-    where: { id: params.id, userId },
+    where: { id, userId },
     select: { id: true },
   });
   if (!workflow)
     return NextResponse.json({ error: "Not found" }, { status: 404 });
 
   const runs = await prisma.workflowRun.findMany({
-    where: { workflowId: params.id },
+    where: { workflowId: id },
     orderBy: { startedAt: "desc" },
     take: 50,
     include: {

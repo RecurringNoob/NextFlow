@@ -77,7 +77,7 @@ model NodeRun {
   status          RunStatus
   inputs          Json?
   outputs         Json?
-  triggerRunId    String?   
+  triggerRunId    String?
   error           String?
   tokensUsed      Int?
   estimatedCostUs Int?

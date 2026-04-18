@@ -1,9 +1,17 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  forwardRef,
+} from "react";
 import ReactFlow, {
   Background,
   BackgroundVariant,
+  Controls,
+  MiniMap,
   addEdge,
   useNodesState,
   useEdgesState,
@@ -32,8 +40,15 @@ import InputNode from "./nodes/InputNode";
 import OutputNode from "./nodes/OutputNode";
 
 import BottomToolbar, { type ToolMode } from "./BottomToolbar";
+import { useWorkflowStore } from "@/lib/store/useWorkflowStore";
 
-// ── Node type registry ───────────────────────────────────────────────────────
+// ── Types ─────────────────────────────────────────────────────────────────────
+
+export interface CanvasHandle {
+  addNode: (type: string, position?: { x: number; y: number }) => void;
+}
+
+// ── Node type registry ────────────────────────────────────────────────────────
 
 const nodeTypes: NodeTypes = {
   INPUT: InputNode,
@@ -46,7 +61,6 @@ const nodeTypes: NodeTypes = {
   EXTRACT_FRAME: ExtractFrameNode,
 };
 
-// ✨ UPGRADE: Enhanced edge style with glow
 const defaultEdgeOptions = {
   style: {
     stroke: "#8b5cf6",
@@ -57,7 +71,39 @@ const defaultEdgeOptions = {
   animated: true,
 };
 
+// ── Handle type registry (for type-safe connection validation) ────────────────
+
+type HandleDataType = "text" | "image" | "video" | "number" | "any";
+
+const HANDLE_TYPES: Record<string, HandleDataType> = {
+  "TEXT:output": "text",
+  "INPUT:output": "text",
+  "UPLOAD_IMAGE:output": "image",
+  "UPLOAD_VIDEO:output": "video",
+  "CROP_IMAGE:output": "image",
+  "EXTRACT_FRAME:output": "image",
+  "LLM:output": "text",
+  "LLM:system_prompt": "text",
+  "LLM:user_message": "text",
+  "LLM:images": "image",
+  "CROP_IMAGE:image_url": "image",
+  "CROP_IMAGE:x_percent": "number",
+  "CROP_IMAGE:y_percent": "number",
+  "CROP_IMAGE:width_percent": "number",
+  "CROP_IMAGE:height_percent": "number",
+  "EXTRACT_FRAME:video_url": "video",
+  "EXTRACT_FRAME:timestamp": "number",
+  "OUTPUT:input": "any",
+};
+
+function typesCompatible(src: HandleDataType, tgt: HandleDataType): boolean {
+  if (src === "any" || tgt === "any") return true;
+  if (tgt === "number" && src === "text") return true;
+  return src === tgt;
+}
+
 // ── Tool mode → ReactFlow props ───────────────────────────────────────────────
+
 function getReactFlowProps(mode: ToolMode) {
   switch (mode) {
     case "grab":
@@ -115,17 +161,15 @@ function getCursor(mode: ToolMode): string {
   }
 }
 
-// ── Kahn's algorithm for cycle detection ────────────────────────────────────
+// ── Kahn's cycle detection ────────────────────────────────────────────────────
+
 function detectCycle(nodes: Node<NodeData>[], edges: RFEdge[]): string[] {
   const inDegree: Record<string, number> = {};
   const adj: Record<string, string[]> = {};
-
   nodes.forEach((n) => { inDegree[n.id] = 0; adj[n.id] = []; });
   edges.forEach((e) => { adj[e.source].push(e.target); inDegree[e.target]++; });
-
   const queue = nodes.filter((n) => inDegree[n.id] === 0).map((n) => n.id);
   const visited = new Set<string>();
-
   while (queue.length) {
     const cur = queue.shift()!;
     visited.add(cur);
@@ -133,33 +177,103 @@ function detectCycle(nodes: Node<NodeData>[], edges: RFEdge[]): string[] {
       if (--inDegree[nb] === 0) queue.push(nb);
     }
   }
-
   return nodes.filter((n) => !visited.has(n.id)).map((n) => n.id);
 }
 
-// ── Canvas inner component ───────────────────────────────────────────────────
+function topologicalOrder(nodes: Node<NodeData>[], edges: RFEdge[]): string[] {
+  const inDegree: Record<string, number> = {};
+  const adj: Record<string, string[]> = {};
+  nodes.forEach((n) => { inDegree[n.id] = 0; adj[n.id] = []; });
+  edges.forEach((e) => { adj[e.source].push(e.target); inDegree[e.target]++; });
+  const queue = nodes.filter((n) => inDegree[n.id] === 0).map((n) => n.id);
+  const result: string[] = [];
+  while (queue.length) {
+    const cur = queue.shift()!;
+    result.push(cur);
+    for (const nb of adj[cur]) {
+      if (--inDegree[nb] === 0) queue.push(nb);
+    }
+  }
+  return result;
+}
 
-function CanvasInner({ workflowId }: { workflowId: string }) {
-  const [nodes, setNodes, onNodesChange] = useNodesState<NodeData>([]);
-  const [edges, setEdges, onEdgesChange] = useEdgesState<RFEdge>([]);
-  const [executionResult, setExecutionResult] = useState<Record<string, unknown> | null>(null);
-  const [isRunning, setIsRunning] = useState(false);
-  const [isSaving, setIsSaving] = useState(false);
-  const [runningNodes, setRunningNodes] = useState<Set<string>>(new Set());
-  const [cycleNodes, setCycleNodes] = useState<Set<string>>(new Set());
+// ── Canvas inner ──────────────────────────────────────────────────────────────
 
-  // ✨ UPGRADE: Edge connect flash state
-  const [flashEdgeId, setFlashEdgeId] = useState<string | null>(null);
+interface CanvasInnerProps {
+  workflowId: string;
+  imperativeRef: React.Ref<CanvasHandle>;
+}
 
-  const [toolMode, setToolMode] = useState<ToolMode>("pointer");
+function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
+  const {
+    nodes, setNodes,
+    edges, setEdges,
+    isRunning, setIsRunning,
+    isSaving, setIsSaving,
+    runningNodes, setRunningNodes,
+    cycleNodes, setCycleNodes,
+    failedNodes, setFailedNodes,
+    rejectedSourceId, setRejectedSourceId,
+    flashEdgeId, setFlashEdgeId,
+    toolMode, setToolMode,
+    history, historyIndex,
+    pushHistory,
+  } = useWorkflowStore();
 
-  const [history, setHistory] = useState<{ nodes: Node<NodeData>[]; edges: RFEdge[] }[]>([]);
-  const [historyIndex, setHistoryIndex] = useState(-1);
+  const [rfNodes, setRfNodes, onNodesChange] = useNodesState<NodeData>(nodes);
+  const [rfEdges, setRfEdges, onEdgesChange] = useEdgesState<RFEdge>(edges);
+
+  useEffect(() => { setNodes(rfNodes); }, [rfNodes, setNodes]);
+  useEffect(() => { setEdges(rfEdges); }, [rfEdges, setEdges]);
+
+  const prevHistoryIndex = useRef(historyIndex);
+  useEffect(() => {
+    if (historyIndex !== prevHistoryIndex.current) {
+      prevHistoryIndex.current = historyIndex;
+      setRfNodes(nodes.map((n) => ({ ...n, data: { ...n.data, onChange: handleNodeChange } })));
+      setRfEdges(edges);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [historyIndex]);
+
   const isUndoRedo = useRef(false);
+  const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // Pending history entry: set inside functional updaters (which always see
+  // fresh state), then flushed by a useEffect after the state has committed.
+  const pendingHistoryRef = useRef<{ nodes: Node<NodeData>[]; edges: RFEdge[] } | null>(null);
+
+  useEffect(() => {
+    if (pendingHistoryRef.current) {
+      pushHistory(pendingHistoryRef.current.nodes, pendingHistoryRef.current.edges);
+      pendingHistoryRef.current = null;
+    }
+    // rfNodes/rfEdges in deps ensures this runs after every state commit
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rfNodes, rfEdges]);
 
   const { screenToFlowPosition, getNodes } = useReactFlow();
 
-  // ── Load ──────────────────────────────────────────────────────────────────
+  useImperativeHandle(imperativeRef, () => ({
+    addNode: (type: string, position?: { x: number; y: number }) => {
+      addNode(type, position);
+    },
+  }));
+
+  const handleNodeChange = useCallback(
+    (id: string, newConfig: Record<string, unknown>) => {
+      setRfNodes((nds) =>
+        nds.map((node) =>
+          node.id === id
+            ? { ...node, data: { ...node.data, config: newConfig } }
+            : node
+        )
+      );
+    },
+    [setRfNodes]
+  );
+
+  // ── Load ────────────────────────────────────────────────────────────────
 
   useEffect(() => {
     async function load() {
@@ -169,7 +283,7 @@ function CanvasInner({ workflowId }: { workflowId: string }) {
         const data: { graph: WorkflowGraph } = await res.json();
         if (!data?.graph) return;
 
-        const rfNodes: Node<NodeData>[] = data.graph.nodes.map((n: BaseNode) => ({
+        const loadedNodes: Node<NodeData>[] = data.graph.nodes.map((n: BaseNode) => ({
           id: n.id,
           type: n.type,
           position: (n.config?.position as { x: number; y: number }) ?? {
@@ -179,16 +293,18 @@ function CanvasInner({ workflowId }: { workflowId: string }) {
           data: { ...n, onChange: handleNodeChange },
         }));
 
-        const rfEdges: RFEdge[] = data.graph.edges.map((e: GraphEdge) => ({
+        const loadedEdges: RFEdge[] = data.graph.edges.map((e: GraphEdge) => ({
           id: e.id,
           source: e.source,
+          sourceHandle: e.sourceHandle ?? null,
           target: e.target,
+          targetHandle: e.targetHandle ?? null,
           ...defaultEdgeOptions,
         }));
 
-        setNodes(rfNodes);
-        setEdges(rfEdges);
-        pushHistory(rfNodes, rfEdges);
+        setRfNodes(loadedNodes);
+        setRfEdges(loadedEdges);
+        pushHistory(loadedNodes, loadedEdges);
       } catch (err) {
         console.error("Workflow load failed:", err);
       }
@@ -197,37 +313,25 @@ function CanvasInner({ workflowId }: { workflowId: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workflowId]);
 
-  // ── History ───────────────────────────────────────────────────────────────
-
-  function pushHistory(n: Node<NodeData>[], e: RFEdge[]) {
-    setHistory((prev) => {
-      const slice = prev.slice(0, historyIndex + 1);
-      return [...slice, { nodes: n, edges: e }].slice(-50);
-    });
-    setHistoryIndex((i) => Math.min(i + 1, 49));
-  }
+  // ── History helpers ─────────────────────────────────────────────────────
 
   function undo() {
     if (historyIndex <= 0) return;
     isUndoRedo.current = true;
-    const prev = history[historyIndex - 1];
-    setNodes(prev.nodes.map((n) => ({ ...n, data: { ...n.data, onChange: handleNodeChange } })));
-    setEdges(prev.edges);
-    setHistoryIndex((i) => i - 1);
+    useWorkflowStore.getState().undo();
     setTimeout(() => { isUndoRedo.current = false; }, 50);
   }
 
   function redo() {
     if (historyIndex >= history.length - 1) return;
     isUndoRedo.current = true;
-    const next = history[historyIndex + 1];
-    setNodes(next.nodes.map((n) => ({ ...n, data: { ...n.data, onChange: handleNodeChange } })));
-    setEdges(next.edges);
-    setHistoryIndex((i) => i + 1);
+    useWorkflowStore.getState().redo();
     setTimeout(() => { isUndoRedo.current = false; }, 50);
   }
 
-  // ── Duplicate selected nodes ───────────────────────────────────────────────
+  // ── Duplicate ───────────────────────────────────────────────────────────
+  // FIX: compute next state first, then call pushHistory separately — never
+  // inside the setRfNodes updater, which runs during React's render phase.
 
   const duplicateSelected = useCallback(() => {
     const selected = getNodes().filter((n) => n.selected);
@@ -240,16 +344,15 @@ function CanvasInner({ workflowId }: { workflowId: string }) {
       position: { x: n.position.x + OFFSET, y: n.position.y + OFFSET },
       data: { ...n.data, id: crypto.randomUUID(), onChange: handleNodeChange },
     }));
-    setNodes((nds) => {
-      const deselected = nds.map((n) => ({ ...n, selected: false }));
-      const next = [...deselected, ...copies];
-      pushHistory(next, edges);
+    setRfNodes((prev) => {
+      const next = [...prev.map((n) => ({ ...n, selected: false })), ...copies];
+      pendingHistoryRef.current = { nodes: next, edges: rfEdges };
       return next;
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [getNodes, edges]);
+  }, [getNodes, rfEdges, handleNodeChange]);
 
-  // ── Keyboard shortcuts ────────────────────────────────────────────────────
+  // ── Keyboard shortcuts ──────────────────────────────────────────────────
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -270,12 +373,8 @@ function CanvasInner({ workflowId }: { workflowId: string }) {
         case "c": setToolMode("scissors"); break;
         case "m": setToolMode("magic"); break;
         case "d":
-          if (toolMode === "copy") {
-            e.preventDefault();
-            duplicateSelected();
-          } else {
-            setToolMode("copy");
-          }
+          if (toolMode === "copy") { e.preventDefault(); duplicateSelected(); }
+          else setToolMode("copy");
           break;
       }
     }
@@ -284,65 +383,115 @@ function CanvasInner({ workflowId }: { workflowId: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [toolMode, duplicateSelected]);
 
-  // ── Auto-save ─────────────────────────────────────────────────────────────
+  // ── Auto-save ───────────────────────────────────────────────────────────
 
   useEffect(() => {
-    if (nodes.length === 0 || isUndoRedo.current) return;
+    if (rfNodes.length === 0 || isUndoRedo.current) return;
     const t = setTimeout(async () => {
       try {
         setIsSaving(true);
         const graph = {
-          nodes: nodes.map((n) => ({
+          nodes: rfNodes.map((n) => ({
             id: n.id,
             type: n.data.type,
             label: n.data.label,
             config: { ...n.data.config, position: n.position },
           })),
-          edges: edges.map((e) => ({ id: e.id, source: e.source, target: e.target })),
+          edges: rfEdges.map((e) => ({
+            id: e.id,
+            source: e.source,
+            sourceHandle: e.sourceHandle ?? null,
+            target: e.target,
+            targetHandle: e.targetHandle ?? null,
+          })),
         };
         await fetch(`/api/workflows/${workflowId}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ graph }),
         });
-      } catch { /* silent */ } finally {
-        setIsSaving(false);
-      }
+      } catch { /* silent */ }
+      finally { setIsSaving(false); }
     }, 800);
     return () => clearTimeout(t);
-  }, [nodes, edges, workflowId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rfNodes, rfEdges, workflowId]);
 
-  // ── Merge execution output ────────────────────────────────────────────────
+  // ── Polling ─────────────────────────────────────────────────────────────
 
-  useEffect(() => {
-    if (!executionResult) return;
-    setNodes((nds) =>
+  function mergeOutputs(outputs: Record<string, unknown>) {
+    setRfNodes((nds) =>
       nds.map((n) => {
-        const output = executionResult[n.id];
-        if (output === undefined) return n;
+        const raw = outputs[n.id];
+        if (raw === undefined) return n;
+        const outputVal =
+          raw !== null && typeof raw === "object" && "value" in (raw as object)
+            ? (raw as { value: unknown }).value
+            : raw;
         const safeOutput =
-          output === null || typeof output === "string" || typeof output === "number"
-            ? output
-            : String(output);
+          outputVal === null || typeof outputVal === "string" || typeof outputVal === "number"
+            ? outputVal
+            : typeof outputVal === "object"
+              ? JSON.stringify(outputVal)
+              : String(outputVal);
         return { ...n, data: { ...n.data, output: safeOutput } };
       })
     );
-  }, [executionResult, setNodes]);
+  }
 
-  // ── Node change handler ───────────────────────────────────────────────────
+  function stopPolling() {
+    if (pollingRef.current) {
+      clearInterval(pollingRef.current);
+      pollingRef.current = null;
+    }
+  }
 
-  const handleNodeChange = useCallback(
-    (id: string, newConfig: Record<string, unknown>) => {
-      setNodes((nds) =>
-        nds.map((node) =>
-          node.id === id ? { ...node, data: { ...node.data, config: newConfig } } : node
-        )
-      );
-    },
-    [setNodes]
-  );
+  async function pollRunStatus(runId: string) {
+    stopPolling();
+    pollingRef.current = setInterval(async () => {
+      try {
+        const res = await fetch(`/api/runs/${runId}/status`);
+        if (!res.ok) return;
+        const status = await res.json();
 
-  // ── Add node ──────────────────────────────────────────────────────────────
+        if (["SUCCESS", "FAILED", "PARTIAL"].includes(status.status)) {
+          stopPolling();
+          setIsRunning(false);
+          setRunningNodes(new Set());
+
+          const runRes = await fetch(`/api/runs/${runId}`);
+          if (runRes.ok) {
+            const runData = await runRes.json();
+            const outputs: Record<string, unknown> = {};
+            const failed = new Set<string>();
+
+            for (const nr of runData.nodeRuns ?? []) {
+              if (nr.outputs?.value !== undefined) {
+                outputs[nr.nodeId] = nr.outputs;
+              }
+              if (nr.status === "FAILED") {
+                failed.add(nr.nodeId);
+              }
+            }
+
+            mergeOutputs(outputs);
+            if (failed.size > 0) {
+              setFailedNodes(failed);
+            }
+          }
+        }
+      } catch {
+        stopPolling();
+        setIsRunning(false);
+        setRunningNodes(new Set());
+      }
+    }, 1500);
+  }
+
+  useEffect(() => () => stopPolling(), []);
+
+  // ── Add node ────────────────────────────────────────────────────────────
+  // FIX: compute next state outside the updater, then push history separately.
 
   function addNode(type: string, position?: { x: number; y: number }) {
     const id = crypto.randomUUID();
@@ -353,29 +502,32 @@ function CanvasInner({ workflowId }: { workflowId: string }) {
       position: pos,
       data: { id, type: type as never, label: type, config: {}, onChange: handleNodeChange },
     };
-    setNodes((nds) => {
-      const next = [...nds, newNode];
-      pushHistory(next, edges);
+    // Functional updater always receives the latest state — no stale closure.
+    // History is pushed via pendingHistoryRef after the state commit.
+    setRfNodes((prev) => {
+      const next = [...prev, newNode];
+      pendingHistoryRef.current = { nodes: next, edges: rfEdges };
       return next;
     });
   }
 
-  // ── Scissors: cut edge on click ───────────────────────────────────────────
+  // ── Scissors: cut edge ──────────────────────────────────────────────────
+  // FIX: compute next state outside the updater, then push history separately.
 
   const onEdgeClick = useCallback(
     (_evt: React.MouseEvent, edge: RFEdge) => {
       if (toolMode !== "scissors") return;
-      setEdges((eds) => {
-        const next = eds.filter((e) => e.id !== edge.id);
-        pushHistory(nodes, next);
+      setRfEdges((prev) => {
+        const next = prev.filter((e) => e.id !== edge.id);
+        pendingHistoryRef.current = { nodes: rfNodes, edges: next };
         return next;
       });
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [toolMode, nodes]
+    [toolMode, rfNodes]
   );
 
-  // ── Drag-drop from sidebar ────────────────────────────────────────────────
+  // ── Drag-drop from sidebar ──────────────────────────────────────────────
 
   const onDrop = useCallback(
     (e: React.DragEvent) => {
@@ -385,7 +537,7 @@ function CanvasInner({ workflowId }: { workflowId: string }) {
       addNode(type, screenToFlowPosition({ x: e.clientX, y: e.clientY }));
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [screenToFlowPosition, edges]
+    [screenToFlowPosition, rfNodes, rfEdges]
   );
 
   const onDragOver = useCallback((e: React.DragEvent) => {
@@ -393,7 +545,7 @@ function CanvasInner({ workflowId }: { workflowId: string }) {
     e.dataTransfer.dropEffect = "copy";
   }, []);
 
-  // ── Double-click canvas → add TEXT node ───────────────────────────────────
+  // ── Double-click canvas → TEXT node ────────────────────────────────────
 
   const onPaneDoubleClick = useCallback(
     (e: React.MouseEvent) => {
@@ -401,124 +553,121 @@ function CanvasInner({ workflowId }: { workflowId: string }) {
       addNode("TEXT", screenToFlowPosition({ x: e.clientX, y: e.clientY }));
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [screenToFlowPosition, edges, toolMode]
+    [screenToFlowPosition, rfNodes, rfEdges, toolMode]
   );
 
-  // ── Edge connect — with flash animation ───────────────────────────────────
+  // ── Type-safe onConnect ─────────────────────────────────────────────────
+  // FIX: compute next edges outside the updater, then push history separately.
 
   const onConnect = useCallback(
     (params: Connection) => {
-      setEdges((eds) => {
-        const newEdgeId = crypto.randomUUID();
-        const newEdge = { ...params, id: newEdgeId, ...defaultEdgeOptions };
-        const next = addEdge(newEdge, eds);
-        pushHistory(nodes, next);
-        // ✨ UPGRADE: Flash the new edge
-        setFlashEdgeId(newEdgeId);
-        setTimeout(() => setFlashEdgeId(null), 300);
+      const sourceNode = rfNodes.find((n) => n.id === params.source);
+      const targetNode = rfNodes.find((n) => n.id === params.target);
+      if (!sourceNode || !targetNode) return;
+
+      const srcKey = `${sourceNode.data.type}:${params.sourceHandle ?? "output"}`;
+      const tgtKey = `${targetNode.data.type}:${params.targetHandle ?? "input"}`;
+
+      const srcDataType = HANDLE_TYPES[srcKey];
+      const tgtDataType = HANDLE_TYPES[tgtKey];
+
+      if (srcDataType && tgtDataType && !typesCompatible(srcDataType, tgtDataType)) {
+        setRejectedSourceId(params.source!);
+        setTimeout(() => setRejectedSourceId(null), 1500);
+        return;
+      }
+
+      const newEdgeId = crypto.randomUUID();
+      const newEdge = { ...params, id: newEdgeId, ...defaultEdgeOptions };
+      setRfEdges((prev) => {
+        const next = addEdge(newEdge, prev);
+        pendingHistoryRef.current = { nodes: rfNodes, edges: next };
         return next;
       });
+      setFlashEdgeId(newEdgeId);
+      setTimeout(() => setFlashEdgeId(null), 300);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [nodes]
+    [rfNodes]
   );
 
-  // ── Execution animation (sequential node glow) ────────────────────────────
+  // ── Run workflow ────────────────────────────────────────────────────────
 
-  async function animateExecution(order: string[]) {
-    for (const nodeId of order) {
-      setRunningNodes(new Set([nodeId]));
-      await new Promise(r => setTimeout(r, 200));
-    }
-    setRunningNodes(new Set());
-  }
-
-  // ── Run workflow ──────────────────────────────────────────────────────────
-
-  async function runWorkflow() {
-    const cycle = detectCycle(nodes, edges);
+  async function runWorkflow(nodeIds?: string[]) {
+    const cycle = detectCycle(rfNodes, rfEdges);
     if (cycle.length > 0) {
       setCycleNodes(new Set(cycle));
       setTimeout(() => setCycleNodes(new Set()), 3000);
       return;
     }
-
     setCycleNodes(new Set());
+    setFailedNodes(new Set());
 
     try {
       setIsRunning(true);
-      // ✨ UPGRADE: Get topological order and animate execution
-      const order = topologicalSort(nodes, edges);
-      await animateExecution(order);
 
-      // Set all nodes running for API call
-      setRunningNodes(new Set(nodes.map((n) => n.id)));
+      const order = topologicalOrder(rfNodes, rfEdges);
+      const animateSet = nodeIds ? new Set(nodeIds) : new Set(order);
+      for (const nodeId of order) {
+        if (!animateSet.has(nodeId)) continue;
+        setRunningNodes(new Set([nodeId]));
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      setRunningNodes(new Set(nodeIds ?? rfNodes.map((n) => n.id)));
 
-      const res = await fetch(`/api/workflows/${workflowId}/run`, { method: "POST" });
+      const res = await fetch(`/api/workflows/${workflowId}/run`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(nodeIds && nodeIds.length > 0 ? { nodeIds } : {}),
+      });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "Run failed");
-      setExecutionResult(data.result ?? {});
+
+      await pollRunStatus(data.runId);
     } catch (err) {
       console.error("Run failed:", err);
-    } finally {
       setIsRunning(false);
       setRunningNodes(new Set());
     }
   }
 
-  // Simple Kahn's for execution order (reused)
-  function topologicalSort(nodes: Node<NodeData>[], edges: RFEdge[]): string[] {
-    const inDegree: Record<string, number> = {};
-    const adj: Record<string, string[]> = {};
-    nodes.forEach((n) => { inDegree[n.id] = 0; adj[n.id] = []; });
-    edges.forEach((e) => { adj[e.source].push(e.target); inDegree[e.target]++; });
-    const queue = nodes.filter((n) => inDegree[n.id] === 0).map((n) => n.id);
-    const result: string[] = [];
-    while (queue.length) {
-      const cur = queue.shift()!;
-      result.push(cur);
-      for (const nb of adj[cur]) {
-        if (--inDegree[nb] === 0) queue.push(nb);
-      }
-    }
-    return result;
-  }
+  // ── Derived values ──────────────────────────────────────────────────────
 
-  // ── Augment nodes / edges for display ────────────────────────────────────
+  const selectedNodeIds = rfNodes.filter((n) => n.selected).map((n) => n.id);
 
-  const displayNodes = nodes.map((n) => {
-    const connectedHandles = edges
+  const displayNodes = rfNodes.map((n) => {
+    const connectedHandles = rfEdges
       .filter((e) => e.target === n.id)
       .map((e) => e.targetHandle)
       .filter(Boolean) as string[];
 
-    return {
-      ...n,
-      className: runningNodes.has(n.id)
-        ? "running-node"
-        : cycleNodes.has(n.id)
-          ? "cycle-node"
-          : "",
-      data: { ...n.data, connectedHandles },
-    };
+    let className = "";
+    if (runningNodes.has(n.id)) className = "running-node";
+    else if (cycleNodes.has(n.id)) className = "cycle-node";
+    else if (rejectedSourceId === n.id) className = "rejected-node";
+    else if (failedNodes.has(n.id)) className = "failed-node";
+
+    return { ...n, className, data: { ...n.data, connectedHandles } };
   });
 
-  // ✨ UPGRADE: Highlight edges whose source node is running
-  const displayEdges = edges.map((e) => {
+  const displayEdges = rfEdges.map((e) => {
     const isHighlighted = runningNodes.has(e.source);
     const isFlash = e.id === flashEdgeId;
+    const isFailedSource = failedNodes.has(e.source) && !isHighlighted;
     return {
       ...e,
       className: `${toolMode === "scissors" ? "scissors-edge" : ""} ${isFlash ? "edge-flash" : ""}`,
       style: isHighlighted
         ? { ...e.style, stroke: "#a78bfa", strokeWidth: 2.5, filter: "drop-shadow(0 0 12px rgba(167,139,250,0.6))" }
-        : e.style,
+        : isFailedSource
+          ? { ...e.style, stroke: "#ef4444", strokeWidth: 1.8, filter: "drop-shadow(0 0 6px rgba(239,68,68,0.4))" }
+          : e.style,
     };
   });
 
   const rfProps = getReactFlowProps(toolMode);
 
-  // ── Render ────────────────────────────────────────────────────────────────
+  // ── Render ──────────────────────────────────────────────────────────────
 
   return (
     <div
@@ -527,13 +676,11 @@ function CanvasInner({ workflowId }: { workflowId: string }) {
       onDragOver={onDragOver}
       style={{ cursor: getCursor(toolMode) }}
     >
-      {/* ✨ UPGRADE: Layered background for cinematic depth */}
       <div className="absolute inset-0 bg-[#0a0a0a] pointer-events-none">
         <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_40%,rgba(139,92,246,0.08),transparent_60%)]" />
         <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,transparent_40%,rgba(0,0,0,0.6))]" />
       </div>
 
-      {/* Save indicator with enhanced pulse */}
       <div
         className={`absolute top-3 right-3 z-10 flex items-center gap-1.5 px-2 py-1 rounded-full bg-white/[0.05] border border-white/[0.06] transition-all duration-300 pointer-events-none ${isSaving ? "opacity-100 translate-y-0" : "opacity-0 -translate-y-1"
           }`}
@@ -542,10 +689,11 @@ function CanvasInner({ workflowId }: { workflowId: string }) {
         <span className="text-[10px] text-white/35">Saving…</span>
       </div>
 
-      {/* ✨ UPGRADE: Enhanced active tool badge */}
       {toolMode !== "pointer" && (
         <div className="absolute top-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#1a1a1a] border border-white/[0.08] shadow-lg pointer-events-none select-none">
-          <span className="text-[10px] text-white/70 uppercase tracking-wide">{toolMode} MODE</span>
+          <span className="text-[10px] text-white/70 uppercase tracking-wide">
+            {toolMode} MODE
+          </span>
           <kbd className="text-[9px] text-white/40 bg-white/[0.05] border border-white/[0.06] px-1 py-px rounded font-mono">
             {({ grab: "H", scissors: "C", magic: "M", copy: "D" } as Record<string, string>)[toolMode] ?? "V"}
           </kbd>
@@ -553,7 +701,6 @@ function CanvasInner({ workflowId }: { workflowId: string }) {
         </div>
       )}
 
-      {/* ✨ UPGRADE: Tool mode overlays for visual feedback */}
       {toolMode === "scissors" && (
         <div className="absolute inset-0 pointer-events-none bg-red-500/5 z-[5]" />
       )}
@@ -577,13 +724,18 @@ function CanvasInner({ workflowId }: { workflowId: string }) {
         proOptions={{ hideAttribution: true }}
         {...rfProps}
       >
-        <Background
-          variant={BackgroundVariant.Dots}
-          gap={28}
-          size={1}
-          color="rgba(255,255,255,0.05)"
+        <Background variant={BackgroundVariant.Dots} gap={28} size={1} color="rgba(255,255,255,0.05)" />
+        <MiniMap
+          style={{ background: "#111", border: "1px solid rgba(255,255,255,0.06)", borderRadius: 8 }}
+          maskColor="rgba(0,0,0,0.65)"
+          nodeColor="#2a2a2a"
+          position="bottom-right"
         />
-        {/* ✨ UPGRADE: Removed MiniMap and Controls for cleaner product feel */}
+        <Controls
+          style={{ background: "#111", border: "1px solid rgba(255,255,255,0.06)", borderRadius: 8 }}
+          showInteractive={false}
+          position="bottom-left"
+        />
       </ReactFlow>
 
       <BottomToolbar
@@ -597,68 +749,95 @@ function CanvasInner({ workflowId }: { workflowId: string }) {
         toolMode={toolMode}
         onToolModeChange={setToolMode}
         onDuplicate={duplicateSelected}
+        selectedCount={selectedNodeIds.length}
+        selectedNodeIds={selectedNodeIds}
       />
 
       <style>{`
-        /* Running node glow */
         .running-node > div {
           animation: nf-node-pulse 1.5s ease-in-out infinite !important;
         }
         @keyframes nf-node-pulse {
-          0%,  100% { box-shadow: 0 0 0 2px #8b5cf6, 0 0 20px 4px rgba(139,92,246,0.4); }
-          50%        { box-shadow: 0 0 0 2px #a78bfa, 0 0 32px 8px rgba(139,92,246,0.65); }
+          0%,100% { box-shadow: 0 0 0 2px #8b5cf6, 0 0 20px 4px rgba(139,92,246,0.4); }
+          50%      { box-shadow: 0 0 0 2px #a78bfa, 0 0 32px 8px rgba(139,92,246,0.65); }
         }
-
-        /* Scissors: red-highlight hovered edges */
-        .scissors-edge .react-flow__edge-path {
-          cursor: pointer !important;
+        .cycle-node > div {
+          animation: nf-cycle-flash 1s ease-in-out infinite !important;
         }
+        @keyframes nf-cycle-flash {
+          0%,100% { box-shadow: 0 0 0 2px #ef4444, 0 0 16px 4px rgba(239,68,68,0.3); border-color: rgba(239,68,68,0.6); }
+          50%     { box-shadow: 0 0 0 2px #f87171, 0 0 28px 8px rgba(239,68,68,0.5); border-color: rgba(248,113,113,0.8); }
+        }
+        .failed-node > div {
+          animation: nf-failed-glow 2s ease-in-out infinite !important;
+        }
+        @keyframes nf-failed-glow {
+          0%,100% { box-shadow: 0 0 0 2px #ef4444, 0 0 14px 3px rgba(239,68,68,0.35); border-color: rgba(239,68,68,0.55); }
+          50%     { box-shadow: 0 0 0 2px #dc2626, 0 0 20px 5px rgba(220,38,38,0.25); border-color: rgba(220,38,38,0.4); }
+        }
+        .rejected-node > div {
+          animation: nf-rejected-flash 1.5s ease-out forwards !important;
+        }
+        @keyframes nf-rejected-flash {
+          0%   { box-shadow: 0 0 0 2px #f87171, 0 0 24px 6px rgba(248,113,113,0.55); border-color: rgba(248,113,113,0.7); }
+          60%  { box-shadow: 0 0 0 2px #ef4444, 0 0 16px 4px rgba(239,68,68,0.35); border-color: rgba(239,68,68,0.5); }
+          100% { box-shadow: none; border-color: rgba(255,255,255,0.08); }
+        }
+        .scissors-edge .react-flow__edge-path { cursor: pointer !important; }
         .scissors-edge:hover .react-flow__edge-path {
-          stroke: #f87171 !important;
-          stroke-width: 2.5px !important;
+          stroke: #f87171 !important; stroke-width: 2.5px !important;
           filter: drop-shadow(0 0 4px rgba(248,113,113,0.5));
         }
-
-        /* ✨ UPGRADE: Edge connect flash animation */
         .edge-flash .react-flow__edge-path {
           animation: edge-flash 0.3s ease-out;
         }
         @keyframes edge-flash {
-          0% { stroke: #a78bfa; stroke-width: 4px; filter: drop-shadow(0 0 16px #a78bfa); }
+          0%   { stroke: #a78bfa; stroke-width: 4px; filter: drop-shadow(0 0 16px #a78bfa); }
           100% { stroke: #8b5cf6; stroke-width: 1.8px; filter: drop-shadow(0 0 6px rgba(139,92,246,0.4)); }
         }
-
-        /* ✨ UPGRADE: Fade-in animation for node outputs */
         @keyframes fade-in {
           from { opacity: 0; transform: translateY(4px); }
           to   { opacity: 1; transform: translateY(0); }
         }
-        .animate-fade-in {
-          animation: fade-in 0.25s ease;
-        }
-
-        /* ReactFlow overrides */
+        .animate-fade-in { animation: fade-in 0.25s ease; }
         .react-flow__edge-path {
           stroke: #8b5cf6 !important;
           transition: stroke 0.15s, stroke-width 0.15s, filter 0.15s;
         }
-        .react-flow__node {
-          box-shadow: none !important;
-          transition: filter 0.15s;
-        }
+        .react-flow__node { box-shadow: none !important; transition: filter 0.15s; }
         .react-flow__node.selected > div {
           border-color: rgba(139,92,246,0.6) !important;
           box-shadow: 0 0 0 1px rgba(139,92,246,0.4) !important;
         }
+        .react-flow__controls button {
+          background: #1a1a1a !important;
+          border-color: rgba(255,255,255,0.06) !important;
+          color: rgba(255,255,255,0.4) !important;
+        }
+        .react-flow__controls button:hover {
+          background: #252525 !important;
+          color: rgba(255,255,255,0.7) !important;
+        }
+        @keyframes shimmer {
+          0%   { transform: translateX(-100%); }
+          100% { transform: translateX(100%); }
+        }
+        .animate-shimmer { animation: shimmer 1.5s infinite; }
       `}</style>
     </div>
   );
 }
 
-export default function Canvas({ workflowId }: { workflowId: string }) {
-  return (
-    <ReactFlowProvider>
-      <CanvasInner workflowId={workflowId} />
-    </ReactFlowProvider>
-  );
-}
+// ── Public component (forwardRef wrapper) ─────────────────────────────────────
+
+const Canvas = forwardRef<CanvasHandle, { workflowId: string }>(
+  function Canvas({ workflowId }, ref) {
+    return (
+      <ReactFlowProvider>
+        <CanvasInner workflowId={workflowId} imperativeRef={ref} />
+      </ReactFlowProvider>
+    );
+  }
+);
+
+export default Canvas;

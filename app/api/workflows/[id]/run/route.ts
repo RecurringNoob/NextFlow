@@ -12,12 +12,14 @@ import type { BaseNode } from "@/lib/types/node";
 
 export async function POST(
   req: Request,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   const { userId } = await auth();
   if (!userId) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
+
+  const { id } = await params;
 
   // Parse + validate request body (nodeIds is optional)
   const body = await req.json().catch(() => ({}));
@@ -29,7 +31,7 @@ export async function POST(
 
   // Ownership check
   const workflow = await prisma.workflow.findFirst({
-    where: { id: params.id, userId },
+    where: { id, userId },
   });
   if (!workflow) {
     return Response.json({ error: "Not found" }, { status: 404 });

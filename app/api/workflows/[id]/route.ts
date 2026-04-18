@@ -1,10 +1,12 @@
 import { auth } from "@clerk/nextjs/server";
 import { prisma } from "@/lib/prisma";
 import { updateWorkflowSchema } from "@/lib/validators/workflow";
+
 export async function GET(
   req: Request,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
+  const { id } = await params; // 👈 Unwrap params here
   const { userId } = await auth();
 
   if (!userId) {
@@ -13,7 +15,7 @@ export async function GET(
 
   const workflow = await prisma.workflow.findFirst({
     where: {
-      id: params.id,
+      id: id,
       userId,
     },
   });
@@ -27,8 +29,9 @@ export async function GET(
 
 export async function PATCH(
   req: Request,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
+  const { id } = await params; // 👈 Unwrap params here
   const { userId } = await auth();
 
   if (!userId) {
@@ -42,7 +45,7 @@ export async function PATCH(
     // 🔒 ensure ownership
     const existing = await prisma.workflow.findFirst({
       where: {
-        id: params.id,
+        id: id,
         userId,
       },
     });
@@ -52,7 +55,7 @@ export async function PATCH(
     }
 
     const updated = await prisma.workflow.update({
-      where: { id: params.id },
+      where: { id: id },
       data: {
         ...parsed,
       },
@@ -67,8 +70,9 @@ export async function PATCH(
 
 export async function DELETE(
   req: Request,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
+  const { id } = await params; // 👈 Unwrap params here
   const { userId } = await auth();
 
   if (!userId) {
@@ -79,7 +83,7 @@ export async function DELETE(
     // 🔒 ensure ownership
     const existing = await prisma.workflow.findFirst({
       where: {
-        id: params.id,
+        id: id,
         userId,
       },
     });
@@ -89,7 +93,7 @@ export async function DELETE(
     }
 
     await prisma.workflow.delete({
-      where: { id: params.id },
+      where: { id: id },
     });
 
     return Response.json({ success: true });
