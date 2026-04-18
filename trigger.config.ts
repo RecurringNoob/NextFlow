@@ -1,8 +1,34 @@
-// trigger.config.ts
-import { defineConfig } from "@trigger.dev/sdk";
+/**
+ * trigger.config.ts
+ *
+ * Requires: npm install @trigger.dev/build
+ * (regular dependency, NOT --save-dev — the Trigger.dev CLI loads this
+ *  file at runtime so @trigger.dev/build must be in dependencies, not
+ *  devDependencies. If the TypeScript error persists after installing,
+ *  restart your TS server.)
+ *
+ * FFmpeg extension:
+ *   • Installs a static FFmpeg 7.x build into the deployed image
+ *   • Automatically sets FFMPEG_PATH and FFPROBE_PATH env vars
+ *   • crop-image.ts and extract-frame.ts read these vars via process.env
+ *
+ * execa in build.external:
+ *   • execa uses dynamic require() internally which breaks esbuild bundling
+ *   • Marking it external tells esbuild to leave it as a bare require()
+ *     that resolves at runtime from node_modules
+ */
+
+import { defineConfig } from "@trigger.dev/sdk/v3";
+import { ffmpeg } from "@trigger.dev/build/extensions/core";
 
 export default defineConfig({
   project: "nextflow",
   runtime: "node",
-  maxDuration: 300, // ✅ REQUIRED (seconds)
+  maxDuration: 300,
+  build: {
+    extensions: [
+      ffmpeg({ version: "7" }),
+    ],
+    external: ["execa"],
+  },
 });
