@@ -22,9 +22,10 @@ import { defineConfig } from "@trigger.dev/sdk/v3";
 import { ffmpeg } from "@trigger.dev/build/extensions/core";
 
 export default defineConfig({
-  project: "nextflow",
+  project: "proj_jdhvqxfxhacnfrcooppm",  // ← paste your actual project ref here
   runtime: "node",
   maxDuration: 300,
+  dirs: ["./lib/execution/trigger-tasks"],
   build: {
     extensions: [
       ffmpeg({ version: "7" }),

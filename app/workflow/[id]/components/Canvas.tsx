@@ -71,7 +71,7 @@ const defaultEdgeOptions = {
   animated: true,
 };
 
-// ── Handle type registry (for type-safe connection validation) ────────────────
+// ── Handle type registry ──────────────────────────────────────────────────────
 
 type HandleDataType = "text" | "image" | "video" | "number" | "any";
 
@@ -161,7 +161,7 @@ function getCursor(mode: ToolMode): string {
   }
 }
 
-// ── Kahn's cycle detection ────────────────────────────────────────────────────
+// ── Cycle detection ───────────────────────────────────────────────────────────
 
 function detectCycle(nodes: Node<NodeData>[], edges: RFEdge[]): string[] {
   const inDegree: Record<string, number> = {};
@@ -223,9 +223,31 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
   const [rfNodes, setRfNodes, onNodesChange] = useNodesState<NodeData>(nodes);
   const [rfEdges, setRfEdges, onEdgesChange] = useEdgesState<RFEdge>(edges);
 
+  // Sync RF state → Zustand store
   useEffect(() => { setNodes(rfNodes); }, [rfNodes, setNodes]);
   useEffect(() => { setEdges(rfEdges); }, [rfEdges, setEdges]);
 
+  // Guards: true during initial load — suppresses history flush + auto-save
+  const isLoadingRef = useRef(true);
+  const isUndoRedo = useRef(false);
+  const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // Pending history entry: written inside functional updaters,
+  // flushed by the effect below after state commits.
+  const pendingHistoryRef = useRef<{ nodes: Node<NodeData>[]; edges: RFEdge[] } | null>(null);
+
+  // Flush pending history — gated by isLoadingRef to prevent the loaded
+  // state from being immediately overwritten by a stale empty entry.
+  useEffect(() => {
+    if (isLoadingRef.current) return;
+    if (pendingHistoryRef.current) {
+      pushHistory(pendingHistoryRef.current.nodes, pendingHistoryRef.current.edges);
+      pendingHistoryRef.current = null;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rfNodes, rfEdges]);
+
+  // Detect undo/redo by watching historyIndex
   const prevHistoryIndex = useRef(historyIndex);
   useEffect(() => {
     if (historyIndex !== prevHistoryIndex.current) {
@@ -235,22 +257,6 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [historyIndex]);
-
-  const isUndoRedo = useRef(false);
-  const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
-  // Pending history entry: set inside functional updaters (which always see
-  // fresh state), then flushed by a useEffect after the state has committed.
-  const pendingHistoryRef = useRef<{ nodes: Node<NodeData>[]; edges: RFEdge[] } | null>(null);
-
-  useEffect(() => {
-    if (pendingHistoryRef.current) {
-      pushHistory(pendingHistoryRef.current.nodes, pendingHistoryRef.current.edges);
-      pendingHistoryRef.current = null;
-    }
-    // rfNodes/rfEdges in deps ensures this runs after every state commit
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rfNodes, rfEdges]);
 
   const { screenToFlowPosition, getNodes } = useReactFlow();
 
@@ -277,6 +283,7 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
 
   useEffect(() => {
     async function load() {
+      isLoadingRef.current = true;
       try {
         const res = await fetch(`/api/workflows/${workflowId}`);
         if (!res.ok) return;
@@ -302,11 +309,19 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
           ...defaultEdgeOptions,
         }));
 
+        // Seed history directly so the undo stack starts at the loaded state.
+        // We bypass pendingHistoryRef here because RF state hasn't committed yet.
+        useWorkflowStore.getState().pushHistory(loadedNodes, loadedEdges);
+        prevHistoryIndex.current = useWorkflowStore.getState().historyIndex;
+
         setRfNodes(loadedNodes);
         setRfEdges(loadedEdges);
-        pushHistory(loadedNodes, loadedEdges);
       } catch (err) {
         console.error("Workflow load failed:", err);
+      } finally {
+        // Delay clearing so the pending flush effect is suppressed
+        // until after RF has committed the loaded state.
+        setTimeout(() => { isLoadingRef.current = false; }, 100);
       }
     }
     load();
@@ -330,8 +345,6 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
   }
 
   // ── Duplicate ───────────────────────────────────────────────────────────
-  // FIX: compute next state first, then call pushHistory separately — never
-  // inside the setRfNodes updater, which runs during React's render phase.
 
   const duplicateSelected = useCallback(() => {
     const selected = getNodes().filter((n) => n.selected);
@@ -386,7 +399,7 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
   // ── Auto-save ───────────────────────────────────────────────────────────
 
   useEffect(() => {
-    if (rfNodes.length === 0 || isUndoRedo.current) return;
+    if (rfNodes.length === 0 || isUndoRedo.current || isLoadingRef.current) return;
     const t = setTimeout(async () => {
       try {
         setIsSaving(true);
@@ -491,7 +504,6 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
   useEffect(() => () => stopPolling(), []);
 
   // ── Add node ────────────────────────────────────────────────────────────
-  // FIX: compute next state outside the updater, then push history separately.
 
   function addNode(type: string, position?: { x: number; y: number }) {
     const id = crypto.randomUUID();
@@ -502,8 +514,6 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
       position: pos,
       data: { id, type: type as never, label: type, config: {}, onChange: handleNodeChange },
     };
-    // Functional updater always receives the latest state — no stale closure.
-    // History is pushed via pendingHistoryRef after the state commit.
     setRfNodes((prev) => {
       const next = [...prev, newNode];
       pendingHistoryRef.current = { nodes: next, edges: rfEdges };
@@ -512,7 +522,6 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
   }
 
   // ── Scissors: cut edge ──────────────────────────────────────────────────
-  // FIX: compute next state outside the updater, then push history separately.
 
   const onEdgeClick = useCallback(
     (_evt: React.MouseEvent, edge: RFEdge) => {
@@ -557,7 +566,6 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
   );
 
   // ── Type-safe onConnect ─────────────────────────────────────────────────
-  // FIX: compute next edges outside the updater, then push history separately.
 
   const onConnect = useCallback(
     (params: Connection) => {
@@ -620,10 +628,12 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(nodeIds && nodeIds.length > 0 ? { nodeIds } : {}),
       });
-      const data = await res.json();
+
+      let data: { runId?: string; error?: string } = {};
+      try { data = await res.json(); } catch { throw new Error(`Server error (${res.status})`); }
       if (!res.ok) throw new Error(data.error ?? "Run failed");
 
-      await pollRunStatus(data.runId);
+      await pollRunStatus(data.runId!);
     } catch (err) {
       console.error("Run failed:", err);
       setIsRunning(false);

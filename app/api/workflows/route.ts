@@ -13,7 +13,7 @@ export async function POST(req: Request) {
     const body = await req.json();
     const parsed = createWorkflowSchema.parse(body);
 
-    // ✅ ensure user exists (important fix)
+    // Ensure user exists (handles missed Clerk webhooks)
     await prisma.user.upsert({
       where: { id: userId },
       update: {},
@@ -23,14 +23,31 @@ export async function POST(req: Request) {
       },
     });
 
-    const workflow = await prisma.workflow.create({
-      data: {
-        userId,
-        name: parsed.name,
-        description: parsed.description,
-        graph: parsed.graph,
-      },
-    });
+    // Auto-increment name if taken: "Untitled" → "Untitled 1" → "Untitled 2"
+    let workflow;
+    let attempt = 0;
+
+    while (true) {
+      const name =
+        attempt === 0 ? parsed.name : `${parsed.name} ${attempt}`;
+      try {
+        workflow = await prisma.workflow.create({
+          data: {
+            userId,
+            name,
+            description: parsed.description,
+            graph: parsed.graph,
+          },
+        });
+        break;
+      } catch (e: any) {
+        if (e.code === "P2002" && attempt < 99) {
+          attempt++;
+        } else {
+          throw e;
+        }
+      }
+    }
 
     return Response.json(workflow);
   } catch (err) {

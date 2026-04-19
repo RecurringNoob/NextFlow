@@ -5,12 +5,10 @@ import type { NodeData } from "@/lib/types/ui";
 import BaseNodeWrapper from "./BaseNodeWrapper";
 
 const LLM_MODELS = [
-  "gemini-2.0-flash",
-  "gemini-1.5-pro",
-  "gemini-1.5-flash",
-  "gemini-1.0-pro",
+  "gemini-2.5-flash",
+  "gemini-2.5-flash-lite",
+  "gemini-2.5-pro",
 ];
-
 export default function LLMNode({ data }: NodeProps<NodeData>) {
   const wired = new Set(data.connectedHandles ?? []);
   const systemWired = wired.has("system_prompt");

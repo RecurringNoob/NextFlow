@@ -2,6 +2,7 @@ import { auth } from "@clerk/nextjs/server";
 import { redirect } from "next/navigation";
 import { seedSampleWorkflow } from "@/lib/seed-sample-workflow";
 import { prisma } from "@/lib/prisma";
+import { currentUser } from "@clerk/nextjs/server";
 
 export default async function DashboardLayout({
   children,
@@ -15,6 +16,21 @@ export default async function DashboardLayout({
   }
 
   const userId = session.userId;
+
+  // Ensure the User row exists — Clerk webhook may have been missed
+  let email = `${userId}@unknown.com`;
+  try {
+    const clerkUser = await currentUser();
+    email = clerkUser?.emailAddresses?.[0]?.emailAddress ?? email;
+  } catch {
+    // Clerk API unreachable — fall back to placeholder email
+  }
+
+  await prisma.user.upsert({
+    where: { id: userId },
+    update: {},
+    create: { id: userId, email },
+  });
 
   const workflowCount = await prisma.workflow.count({
     where: { userId },
