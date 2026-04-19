@@ -19,6 +19,7 @@
  */
 
 import { Transloadit } from "@transloadit/node";
+import { Readable } from "stream";
 
 // ---------------------------------------------------------------------------
 // Singleton client
@@ -52,6 +53,15 @@ export interface TransloaditUploadResult {
   size: number;
 }
 
+// The @transloadit/node SDK reads `name` and `size` off the stream object
+// via duck-typing to build multipart headers. These are not part of Node's
+// Readable interface, so we extend it with a minimal local type rather than
+// casting to `any`.
+interface NamedReadable extends Readable {
+  name: string;
+  size: number;
+}
+
 // ---------------------------------------------------------------------------
 // uploadFileBuffer
 // ---------------------------------------------------------------------------
@@ -61,19 +71,24 @@ export interface TransloaditUploadResult {
  *
  * Uses inline Assembly steps (no pre-configured template needed):
  *   :original → /upload/handle  stores the file as-is and marks it as a result.
+ *
+ * The SDK reads `name` and `size` off the Readable stream to construct the
+ * correct multipart headers. Without them Transloadit returns 400.
  */
 export async function uploadFileBuffer(
   buffer: Buffer,
   filename: string,
-  mimeType: string
+  _mimeType: string          // kept for API compatibility; SDK infers MIME from content
 ): Promise<TransloaditUploadResult> {
   const client = getClient();
 
+  const stream = Readable.from(buffer) as unknown as NamedReadable;
+  stream.name = filename;
+  stream.size = buffer.byteLength;
+
   const assembly = await client.createAssembly({
     uploads: {
-      // Key = field name Transloadit sees; value = file content.
-      // Buffer is supported in @transloadit/node v3+.
-      [filename]: buffer,
+      file: stream,
     },
     params: {
       steps: {
@@ -95,9 +110,6 @@ export async function uploadFileBuffer(
 
   const file = originals[0];
 
-  // The SDK types have ssl_url / name / mime / size as potentially
-  // null | undefined — guard each field and throw if missing so callers
-  // always receive a fully-populated result.
   if (!file.ssl_url) {
     throw new Error(
       `Transloadit result is missing ssl_url (assembly ${assembly.assembly_id}).`
