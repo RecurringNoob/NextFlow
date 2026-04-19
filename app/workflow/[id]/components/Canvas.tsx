@@ -104,11 +104,21 @@ function typesCompatible(src: HandleDataType, tgt: HandleDataType): boolean {
 
 // ── Tool mode → ReactFlow props ───────────────────────────────────────────────
 
-function getReactFlowProps(mode: ToolMode) {
+interface RFModeProps {
+  panOnDrag: number[] | false;
+  selectionOnDrag: boolean;
+  nodesDraggable: boolean;
+  nodesConnectable: boolean;
+  elementsSelectable: boolean;
+  selectionMode: SelectionMode;
+  panOnScroll: boolean;
+}
+
+function getReactFlowProps(mode: ToolMode): RFModeProps {
   switch (mode) {
     case "grab":
       return {
-        panOnDrag: [1] as number[],
+        panOnDrag: [1],
         selectionOnDrag: false,
         nodesDraggable: true,
         nodesConnectable: true,
@@ -118,7 +128,7 @@ function getReactFlowProps(mode: ToolMode) {
       };
     case "magic":
       return {
-        panOnDrag: false as false,
+        panOnDrag: false,
         selectionOnDrag: true,
         nodesDraggable: true,
         nodesConnectable: true,
@@ -128,7 +138,7 @@ function getReactFlowProps(mode: ToolMode) {
       };
     case "scissors":
       return {
-        panOnDrag: false as false,
+        panOnDrag: false,
         selectionOnDrag: false,
         nodesDraggable: false,
         nodesConnectable: false,
@@ -140,7 +150,7 @@ function getReactFlowProps(mode: ToolMode) {
     case "pointer":
     default:
       return {
-        panOnDrag: false as false,
+        panOnDrag: false,
         selectionOnDrag: false,
         nodesDraggable: true,
         nodesConnectable: true,
@@ -153,11 +163,11 @@ function getReactFlowProps(mode: ToolMode) {
 
 function getCursor(mode: ToolMode): string {
   switch (mode) {
-    case "grab": return "grab";
+    case "grab":     return "grab";
     case "scissors": return "crosshair";
-    case "magic": return "cell";
-    case "copy": return "copy";
-    default: return "default";
+    case "magic":    return "cell";
+    case "copy":     return "copy";
+    default:         return "default";
   }
 }
 
@@ -227,17 +237,12 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
   useEffect(() => { setNodes(rfNodes); }, [rfNodes, setNodes]);
   useEffect(() => { setEdges(rfEdges); }, [rfEdges, setEdges]);
 
-  // Guards: true during initial load — suppresses history flush + auto-save
   const isLoadingRef = useRef(true);
   const isUndoRedo = useRef(false);
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
-  // Pending history entry: written inside functional updaters,
-  // flushed by the effect below after state commits.
   const pendingHistoryRef = useRef<{ nodes: Node<NodeData>[]; edges: RFEdge[] } | null>(null);
 
-  // Flush pending history — gated by isLoadingRef to prevent the loaded
-  // state from being immediately overwritten by a stale empty entry.
+  // Flush pending history after state commits
   useEffect(() => {
     if (isLoadingRef.current) return;
     if (pendingHistoryRef.current) {
@@ -309,8 +314,6 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
           ...defaultEdgeOptions,
         }));
 
-        // Seed history directly so the undo stack starts at the loaded state.
-        // We bypass pendingHistoryRef here because RF state hasn't committed yet.
         useWorkflowStore.getState().pushHistory(loadedNodes, loadedEdges);
         prevHistoryIndex.current = useWorkflowStore.getState().historyIndex;
 
@@ -319,8 +322,6 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
       } catch (err) {
         console.error("Workflow load failed:", err);
       } finally {
-        // Delay clearing so the pending flush effect is suppressed
-        // until after RF has committed the loaded state.
         setTimeout(() => { isLoadingRef.current = false; }, 100);
       }
     }
@@ -488,9 +489,7 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
             }
 
             mergeOutputs(outputs);
-            if (failed.size > 0) {
-              setFailedNodes(failed);
-            }
+            if (failed.size > 0) setFailedNodes(failed);
           }
         }
       } catch {
@@ -652,10 +651,10 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
       .filter(Boolean) as string[];
 
     let className = "";
-    if (runningNodes.has(n.id)) className = "running-node";
-    else if (cycleNodes.has(n.id)) className = "cycle-node";
+    if (runningNodes.has(n.id))      className = "running-node";
+    else if (cycleNodes.has(n.id))   className = "cycle-node";
     else if (rejectedSourceId === n.id) className = "rejected-node";
-    else if (failedNodes.has(n.id)) className = "failed-node";
+    else if (failedNodes.has(n.id))  className = "failed-node";
 
     return { ...n, className, data: { ...n.data, connectedHandles } };
   });
@@ -692,8 +691,9 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
       </div>
 
       <div
-        className={`absolute top-3 right-3 z-10 flex items-center gap-1.5 px-2 py-1 rounded-full bg-white/[0.05] border border-white/[0.06] transition-all duration-300 pointer-events-none ${isSaving ? "opacity-100 translate-y-0" : "opacity-0 -translate-y-1"
-          }`}
+        className={`absolute top-3 right-3 z-10 flex items-center gap-1.5 px-2 py-1 rounded-full bg-white/[0.05] border border-white/[0.06] transition-all duration-300 pointer-events-none ${
+          isSaving ? "opacity-100 translate-y-0" : "opacity-0 -translate-y-1"
+        }`}
       >
         <div className="w-1 h-1 rounded-full bg-purple-400 animate-pulse shadow-[0_0_8px_#8b5cf6]" />
         <span className="text-[10px] text-white/35">Saving…</span>
@@ -705,7 +705,7 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
             {toolMode} MODE
           </span>
           <kbd className="text-[9px] text-white/40 bg-white/[0.05] border border-white/[0.06] px-1 py-px rounded font-mono">
-            {({ grab: "H", scissors: "C", magic: "M", copy: "D" } as Record<string, string>)[toolMode] ?? "V"}
+            {(({ grab: "H", scissors: "C", magic: "M", copy: "D" }) as Record<string, string>)[toolMode] ?? "V"}
           </kbd>
           <span className="text-[9px] text-white/30">· Press V to exit</span>
         </div>
