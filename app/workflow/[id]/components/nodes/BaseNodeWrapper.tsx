@@ -1,6 +1,13 @@
 "use client";
 
-import { type CSSProperties, type ReactNode, useState, useCallback } from "react";
+import {
+  type CSSProperties,
+  type ReactNode,
+  useState,
+  useCallback,
+  useEffect,
+} from "react";
+import { createPortal } from "react-dom";
 import { Handle, Position } from "reactflow";
 import { X, Download, Copy, Check, Maximize2 } from "lucide-react";
 
@@ -47,6 +54,28 @@ interface LightboxProps {
 
 function Lightbox({ src, onClose }: LightboxProps) {
   const [copied, setCopied] = useState(false);
+  const [visible, setVisible] = useState(false);
+
+  // Fade in on mount
+  useEffect(() => {
+    const id = requestAnimationFrame(() => setVisible(true));
+    return () => cancelAnimationFrame(id);
+  }, []);
+
+  // Close on Escape
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") handleClose();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  function handleClose() {
+    setVisible(false);
+    setTimeout(onClose, 200); // wait for fade-out
+  }
 
   const handleCopyUrl = useCallback(async () => {
     await navigator.clipboard.writeText(src);
@@ -63,37 +92,92 @@ function Lightbox({ src, onClose }: LightboxProps) {
     a.click();
   }, [src]);
 
-  return (
+  const content = (
     <div
-      className="fixed inset-0 z-[9999] flex flex-col items-center justify-center"
-      style={{ background: "rgba(0,0,0,0.92)" }}
-      onClick={onClose}
+      onClick={handleClose}
+      style={{
+        position: "fixed",
+        inset: 0,
+        zIndex: 99999,
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "center",
+        justifyContent: "center",
+        background: `rgba(0,0,0,${visible ? 0.88 : 0})`,
+        transition: "background 0.2s ease",
+        cursor: "zoom-out",
+      }}
     >
       {/* Toolbar */}
       <div
-        className="absolute top-4 right-4 flex items-center gap-2"
         onClick={(e) => e.stopPropagation()}
+        style={{
+          position: "absolute",
+          top: 16,
+          right: 16,
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          opacity: visible ? 1 : 0,
+          transform: visible ? "translateY(0)" : "translateY(-8px)",
+          transition: "opacity 0.2s ease, transform 0.2s ease",
+        }}
       >
         <button
           onClick={handleCopyUrl}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-medium transition-colors"
-          style={{ background: "rgba(255,255,255,0.08)", color: "rgba(255,255,255,0.7)" }}
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 6,
+            padding: "6px 12px",
+            borderRadius: 8,
+            background: "rgba(255,255,255,0.10)",
+            border: "1px solid rgba(255,255,255,0.08)",
+            color: copied ? "#34d399" : "rgba(255,255,255,0.75)",
+            fontSize: 11,
+            fontWeight: 500,
+            cursor: "pointer",
+            transition: "background 0.15s, color 0.15s",
+          }}
         >
-          {copied ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
+          {copied ? <Check size={12} /> : <Copy size={12} />}
           {copied ? "Copied!" : "Copy URL"}
         </button>
+
         <button
           onClick={handleDownload}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-medium transition-colors"
-          style={{ background: "rgba(255,255,255,0.08)", color: "rgba(255,255,255,0.7)" }}
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 6,
+            padding: "6px 12px",
+            borderRadius: 8,
+            background: "rgba(255,255,255,0.10)",
+            border: "1px solid rgba(255,255,255,0.08)",
+            color: "rgba(255,255,255,0.75)",
+            fontSize: 11,
+            fontWeight: 500,
+            cursor: "pointer",
+          }}
         >
           <Download size={12} />
           Download
         </button>
+
         <button
-          onClick={onClose}
-          className="flex items-center justify-center w-8 h-8 rounded-lg transition-colors"
-          style={{ background: "rgba(255,255,255,0.08)", color: "rgba(255,255,255,0.5)" }}
+          onClick={handleClose}
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            width: 32,
+            height: 32,
+            borderRadius: 8,
+            background: "rgba(255,255,255,0.10)",
+            border: "1px solid rgba(255,255,255,0.08)",
+            color: "rgba(255,255,255,0.5)",
+            cursor: "pointer",
+          }}
         >
           <X size={14} />
         </button>
@@ -101,32 +185,54 @@ function Lightbox({ src, onClose }: LightboxProps) {
 
       {/* Image */}
       <div
-        className="max-w-[90vw] max-h-[85vh] rounded-xl overflow-hidden shadow-2xl"
         onClick={(e) => e.stopPropagation()}
-        style={{ border: "1px solid rgba(255,255,255,0.1)" }}
+        style={{
+          maxWidth: "90vw",
+          maxHeight: "82vh",
+          borderRadius: 12,
+          overflow: "hidden",
+          border: "1px solid rgba(255,255,255,0.10)",
+          boxShadow: "0 32px 80px rgba(0,0,0,0.6)",
+          opacity: visible ? 1 : 0,
+          transform: visible ? "scale(1) translateY(0)" : "scale(0.94) translateY(12px)",
+          transition: "opacity 0.22s ease, transform 0.22s ease",
+          cursor: "default",
+        }}
       >
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
           src={src}
           alt="output"
-          className="max-w-full max-h-[85vh] object-contain"
-          style={{ display: "block" }}
+          style={{
+            display: "block",
+            maxWidth: "90vw",
+            maxHeight: "82vh",
+            objectFit: "contain",
+          }}
         />
       </div>
 
-      {/* Filename caption */}
+      {/* Filename */}
       <p
-        className="mt-3 text-[11px] font-mono"
-        style={{ color: "rgba(255,255,255,0.25)" }}
         onClick={(e) => e.stopPropagation()}
+        style={{
+          marginTop: 12,
+          fontSize: 11,
+          fontFamily: "monospace",
+          color: "rgba(255,255,255,0.22)",
+          opacity: visible ? 1 : 0,
+          transition: "opacity 0.2s ease",
+        }}
       >
         {src.split("/").pop()}
       </p>
     </div>
   );
+
+  return createPortal(content, document.body);
 }
 
-// ── Text output with copy ─────────────────────────────────────────────────────
+// ── CopyableText ──────────────────────────────────────────────────────────────
 
 function CopyableText({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
@@ -145,7 +251,7 @@ function CopyableText({ text }: { text: string }) {
       <button
         onClick={handleCopy}
         className="absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100 transition-opacity p-1 rounded-md"
-        style={{ background: "rgba(255,255,255,0.06)" }}
+        style={{ background: "rgba(255,255,255,0.06)", cursor: "pointer" }}
         title="Copy output"
       >
         {copied
@@ -210,7 +316,6 @@ export default function BaseNodeWrapper({
 
   return (
     <>
-      {/* Lightbox rendered outside node so it escapes overflow:hidden */}
       {lightboxOpen && outputIsImage && (
         <Lightbox src={outputStr} onClose={() => setLightboxOpen(false)} />
       )}
@@ -256,39 +361,52 @@ export default function BaseNodeWrapper({
               <div className="w-px self-stretch bg-emerald-500/20 shrink-0 ml-0.5 mt-0.5 rounded-full" />
               <div className="flex-1 min-w-0">
                 {outputIsImage ? (
-                  /* Image preview + expand button */
                   <div
-                    className="relative group rounded-lg overflow-hidden border border-emerald-500/[0.15] bg-emerald-500/[0.04] cursor-zoom-in"
+                    className="relative group rounded-lg overflow-hidden border border-emerald-500/[0.15] bg-emerald-500/[0.04]"
+                    style={{ cursor: "zoom-in" }}
                     onClick={() => setLightboxOpen(true)}
                   >
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
                       src={outputStr}
                       alt="output"
-                      className="w-full object-cover max-h-48 rounded-lg"
+                      className="w-full object-cover max-h-48"
                       onError={(e) => {
                         const parent = e.currentTarget.parentElement;
                         if (parent) {
-                          parent.innerHTML = `<p class="text-[10px] text-emerald-400/80 p-2 break-all font-mono">${outputStr}</p>`;
+                          parent.innerHTML = `<p style="font-size:10px;color:rgba(52,211,153,0.8);padding:8px;word-break:break-all;font-family:monospace">${outputStr}</p>`;
                         }
                       }}
                     />
                     {/* Hover overlay */}
-                    <div className="absolute inset-0 bg-black/0 group-hover:bg-black/40 transition-colors flex items-center justify-center">
-                      <div className="opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-white"
-                        style={{ background: "rgba(0,0,0,0.6)", backdropFilter: "blur(4px)" }}
+                    <div
+                      className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
+                      style={{ background: "rgba(0,0,0,0.45)" }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 6,
+                          padding: "6px 10px",
+                          borderRadius: 8,
+                          background: "rgba(0,0,0,0.65)",
+                          backdropFilter: "blur(6px)",
+                          color: "rgba(255,255,255,0.9)",
+                          fontSize: 11,
+                          fontWeight: 500,
+                        }}
                       >
                         <Maximize2 size={11} />
-                        View full
+                        View full size
                       </div>
                     </div>
                     {/* Filename */}
-                    <p className="text-[9px] text-emerald-400/40 px-2 pb-1.5 truncate font-mono">
+                    <p className="text-[9px] text-emerald-400/40 px-2 py-1 truncate font-mono">
                       {outputStr.split("/").pop()}
                     </p>
                   </div>
                 ) : (
-                  /* Text output with copy */
                   <CopyableText text={outputStr} />
                 )}
               </div>
