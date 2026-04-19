@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import {
   Type,
   Image,
@@ -25,12 +26,12 @@ interface NodeTypeItem {
 }
 
 const NODE_TYPES: NodeTypeItem[] = [
-  { type: "TEXT", label: "Text", icon: <Type size={13} />, color: "text-blue-400", bgColor: "bg-blue-500/10 group-hover:bg-blue-500/15", description: "Static text input" },
-  { type: "UPLOAD_IMAGE", label: "Upload Image", icon: <Image size={13} />, color: "text-green-400", bgColor: "bg-green-500/10 group-hover:bg-green-500/15", description: "JPG, PNG, WebP" },
-  { type: "UPLOAD_VIDEO", label: "Upload Video", icon: <Video size={13} />, color: "text-orange-400", bgColor: "bg-orange-500/10 group-hover:bg-orange-500/15", description: "MP4, MOV, WebM" },
-  { type: "LLM", label: "Run Any LLM", icon: <Cpu size={13} />, color: "text-purple-400", bgColor: "bg-purple-500/10 group-hover:bg-purple-500/15", description: "Gemini, GPT, Claude" },
-  { type: "CROP_IMAGE", label: "Crop Image", icon: <Crop size={13} />, color: "text-yellow-400", bgColor: "bg-yellow-500/10 group-hover:bg-yellow-500/15", description: "FFmpeg crop" },
-  { type: "EXTRACT_FRAME", label: "Extract Frame", icon: <Film size={13} />, color: "text-pink-400", bgColor: "bg-pink-500/10 group-hover:bg-pink-500/15", description: "Video → image" },
+  { type: "TEXT",         label: "Text",          icon: <Type size={13} />,  color: "text-blue-400",   bgColor: "bg-blue-500/10 group-hover:bg-blue-500/15",   description: "Static text input" },
+  { type: "UPLOAD_IMAGE", label: "Upload Image",  icon: <Image size={13} />, color: "text-green-400",  bgColor: "bg-green-500/10 group-hover:bg-green-500/15",  description: "JPG, PNG, WebP" },
+  { type: "UPLOAD_VIDEO", label: "Upload Video",  icon: <Video size={13} />, color: "text-orange-400", bgColor: "bg-orange-500/10 group-hover:bg-orange-500/15", description: "MP4, MOV, WebM" },
+  { type: "LLM",          label: "Run Any LLM",   icon: <Cpu size={13} />,   color: "text-purple-400", bgColor: "bg-purple-500/10 group-hover:bg-purple-500/15", description: "Gemini, GPT, Claude" },
+  { type: "CROP_IMAGE",   label: "Crop Image",    icon: <Crop size={13} />,  color: "text-yellow-400", bgColor: "bg-yellow-500/10 group-hover:bg-yellow-500/15", description: "FFmpeg crop" },
+  { type: "EXTRACT_FRAME",label: "Extract Frame", icon: <Film size={13} />,  color: "text-pink-400",   bgColor: "bg-pink-500/10 group-hover:bg-pink-500/15",    description: "Video → image" },
 ];
 
 interface LeftSidebarProps {
@@ -41,6 +42,7 @@ interface LeftSidebarProps {
 
 export default function LeftSidebar({ collapsed, onToggle, onAddNode }: LeftSidebarProps) {
   const [search, setSearch] = useState("");
+  const router = useRouter();
 
   const filtered = NODE_TYPES.filter(
     (n) =>
@@ -50,9 +52,11 @@ export default function LeftSidebar({ collapsed, onToggle, onAddNode }: LeftSide
 
   return (
     <div
-      className={`relative flex flex-col border-r border-white/[0.06] bg-[#0f0f0f] shrink-0 overflow-visible transition-[width] duration-200 ease-in-out ${collapsed ? "w-12" : "w-56"
-        }`}
+      className={`relative flex flex-col border-r border-white/[0.06] bg-[#0f0f0f] shrink-0 overflow-visible transition-[width] duration-200 ease-in-out ${
+        collapsed ? "w-12" : "w-56"
+      }`}
     >
+      {/* Collapse toggle */}
       <button
         onClick={onToggle}
         className="absolute -right-3 top-[18px] z-20 w-6 h-6 rounded-full bg-[#1c1c1c] border border-white/[0.1] flex items-center justify-center text-white/35 hover:text-white/70 hover:bg-[#252525] transition-all duration-150 shadow-md"
@@ -62,8 +66,10 @@ export default function LeftSidebar({ collapsed, onToggle, onAddNode }: LeftSide
 
       {collapsed ? (
         <div className="flex flex-col items-center gap-0.5 pt-2.5 px-1.5">
+          {/* Home → /dashboard */}
           <button
-            title="Home"
+            title="Dashboard"
+            onClick={() => router.push("/dashboard")}
             className="w-9 h-9 rounded-lg flex items-center justify-center text-white/35 hover:text-white/70 hover:bg-white/[0.05] transition-all duration-150"
           >
             <Home size={14} />
@@ -85,8 +91,10 @@ export default function LeftSidebar({ collapsed, onToggle, onAddNode }: LeftSide
       ) : (
         <>
           <div className="flex items-center gap-1 px-2.5 pt-2.5 pb-2">
+            {/* Home → /dashboard */}
             <button
-              title="Home"
+              title="Dashboard"
+              onClick={() => router.push("/dashboard")}
               className="w-7 h-7 rounded-lg flex items-center justify-center text-white/35 hover:text-white/60 hover:bg-white/[0.05] transition-all duration-150"
             >
               <Home size={13} />
