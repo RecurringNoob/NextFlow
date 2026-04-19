@@ -20,15 +20,19 @@
 
 import { defineConfig } from "@trigger.dev/sdk/v3";
 import { ffmpeg } from "@trigger.dev/build/extensions/core";
+import { prismaExtension } from "@trigger.dev/build/extensions/prisma";
 
 export default defineConfig({
-  project: "proj_jdhvqxfxhacnfrcooppm",  // ← paste your actual project ref here
-  runtime: "node",
+  project: "proj_jdhvqxfxhacnfrcooppm",
   maxDuration: 300,
   dirs: ["./lib/execution/trigger-tasks"],
   build: {
     extensions: [
       ffmpeg({ version: "7" }),
+      prismaExtension({
+        schema: "./prisma/schema.prisma",
+         mode: "legacy",
+      }),
     ],
     external: ["execa"],
   },
