@@ -79,7 +79,7 @@ const NODES = [
     type: "LLM",
     label: "Product Description",
     config: {
-      model: "gemini-2.0-flash",
+      model: "gemini-3.8-flash",
       systemPrompt: "",
       userMessage: "",
       position: { x: 620, y: 280 },
@@ -127,7 +127,7 @@ const NODES = [
     type: "LLM",
     label: "Tweet Generator",
     config: {
-      model: "gemini-2.0-flash",
+      model: "gemini-3.8-flash",
       systemPrompt: "",
       userMessage: "",
       position: { x: 940, y: 420 },

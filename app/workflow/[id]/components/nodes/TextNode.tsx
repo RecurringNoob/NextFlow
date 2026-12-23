@@ -11,6 +11,7 @@ export default function TextNode({ data }: NodeProps<NodeData>) {
       typeLabel="Text"
       accentColor="bg-blue-400"
       output={data.output}
+      runInfo={data.runInfo}
       handles={[
         { id: "output", label: "out", type: "source", position: Position.Right, color: "#60a5fa" },
       ]}

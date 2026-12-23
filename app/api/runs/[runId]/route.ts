@@ -1,6 +1,7 @@
 import { auth } from "@clerk/nextjs/server";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { failStaleRuns } from "@/lib/execution/fail-run";
 
 export async function GET(
   _req: Request,
@@ -11,6 +12,8 @@ export async function GET(
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const { runId } = await params;
+
+  await failStaleRuns(userId);
 
   const run = await prisma.workflowRun.findFirst({
     where: { id: runId, userId },

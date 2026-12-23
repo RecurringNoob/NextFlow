@@ -7,22 +7,24 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "test": "tsx --test tests/*.test.ts",
     "postinstall": "prisma generate"
   },
   "dependencies": {
     "@clerk/nextjs": "^7.2.2",
-    "@google/generative-ai": "^0.24.1",
+    "@google/genai": "^3.7.0",
     "@prisma/client": "^6.19.3",
-    "@transloadit/node": "^4.9.0",
     "@trigger.dev/sdk": "4.4.4",
+    "cloudinary": "^2.11.0",
     "execa": "^9.6.1",
     "lucide-react": "^1.8.0",
-    "next": "16.2.4",
+    "next": "^16.5.0",
     "react": "19.2.4",
     "react-dom": "19.2.4",
     "reactflow": "^11.11.4",
     "sharp": "^0.34.5",
-    "svix": "^1.90.0"
+    "svix": "^1.90.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
@@ -32,9 +34,10 @@
     "@types/react-dom": "^19",
     "dotenv": "^17.4.2",
     "eslint": "^9",
-    "eslint-config-next": "16.2.4",
+    "eslint-config-next": "^16.5.0",
     "prisma": "^6.19.3",
     "tailwindcss": "^4",
+    "tsx": "^4.23.15",
     "typescript": "^5"
   }
 }

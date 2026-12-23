@@ -13,7 +13,8 @@ import { writeFile, readFile, unlink } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
 import { randomUUID } from "crypto";
-import { uploadFileBuffer } from "@/lib/transloadit";
+import { uploadFileBuffer } from "@/lib/storage";
+import { fetchStoredFile } from "@/lib/safe-fetch";
 
 // ---------------------------------------------------------------------------
 // Types — keys must match the handle names the orchestrator passes
@@ -91,12 +92,7 @@ export const extractFrameTask = task({
       // ----------------------------------------------------------------
       // 1. Download source video to tmp file
       // ----------------------------------------------------------------
-      const videoRes = await fetch(video_url);
-      if (!videoRes.ok) {
-        throw new Error(
-          `Failed to fetch source video: ${video_url} (HTTP ${videoRes.status})`
-        );
-      }
+      const videoRes = await fetchStoredFile(video_url);
       await writeFile(videoPath, Buffer.from(await videoRes.arrayBuffer()));
 
       // ----------------------------------------------------------------
@@ -135,7 +131,7 @@ export const extractFrameTask = task({
       ]);
 
       // ----------------------------------------------------------------
-      // 4. Upload frame to Transloadit and return CDN URL
+      // 4. Upload frame to storage and return the public URL
       // ----------------------------------------------------------------
       const frameBuffer = await readFile(framePath);
       const result = await uploadFileBuffer(

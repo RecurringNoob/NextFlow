@@ -1,6 +1,7 @@
 import { auth } from "@clerk/nextjs/server";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { failStaleRuns } from "@/lib/execution/fail-run";
 
 export async function GET(
   _req: Request,
@@ -19,6 +20,8 @@ export async function GET(
   });
   if (!workflow)
     return NextResponse.json({ error: "Not found" }, { status: 404 });
+
+  await failStaleRuns(userId);
 
   const runs = await prisma.workflowRun.findMany({
     where: { workflowId: id },

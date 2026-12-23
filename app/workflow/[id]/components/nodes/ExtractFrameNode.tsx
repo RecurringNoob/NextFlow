@@ -15,6 +15,7 @@ export default function ExtractFrameNode({ data }: NodeProps<NodeData>) {
       typeLabel="Extract Frame"
       accentColor="bg-pink-400"
       output={data.output}
+      runInfo={data.runInfo}
       handles={[
         {
           id: "video_url",

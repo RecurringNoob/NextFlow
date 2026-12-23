@@ -5,6 +5,7 @@ import { Position, type NodeProps } from "reactflow";
 import type { NodeData } from "@/lib/types/ui";
 import BaseNodeWrapper from "./BaseNodeWrapper";
 import { Loader2 } from "lucide-react";
+import { uploadMedia } from "@/lib/upload-client";
 
 export default function UploadImageNode({ data }: NodeProps<NodeData>) {
   const preview = data.config?.imageUrl as string | undefined;
@@ -15,20 +16,7 @@ export default function UploadImageNode({ data }: NodeProps<NodeData>) {
     setError(null);
     setUploading(true);
     try {
-      const formData = new FormData();
-      formData.append("file", file);
-
-      const res = await fetch("/api/upload", {
-        method: "POST",
-        body: formData,
-      });
-
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.error ?? `Upload failed (${res.status})`);
-      }
-
-      const { url, name } = await res.json();
+      const { url, name } = await uploadMedia(file, "image");
       data.onChange?.(data.id, {
         ...data.config,
         imageUrl: url,
@@ -47,6 +35,7 @@ export default function UploadImageNode({ data }: NodeProps<NodeData>) {
       typeLabel="Upload Image"
       accentColor="bg-green-400"
       output={data.output}
+      runInfo={data.runInfo}
       handles={[
         {
           id: "output",

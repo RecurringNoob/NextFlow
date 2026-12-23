@@ -5,9 +5,8 @@ import type { NodeData } from "@/lib/types/ui";
 import BaseNodeWrapper from "./BaseNodeWrapper";
 
 const LLM_MODELS = [
-  "gemini-2.5-flash",
-  "gemini-2.5-flash-lite",
-  "gemini-2.5-pro",
+  "gemini-3.8-flash",
+  "gemini-3.5-flash-lite",
 ];
 export default function LLMNode({ data }: NodeProps<NodeData>) {
   const wired = new Set(data.connectedHandles ?? []);
@@ -20,6 +19,7 @@ export default function LLMNode({ data }: NodeProps<NodeData>) {
       typeLabel="LLM"
       accentColor="bg-purple-400"
       output={data.output}
+      runInfo={data.runInfo}
       width={260}
       handles={[
         { id: "system_prompt", label: "system", type: "target", position: Position.Left, color: "#a78bfa" },
@@ -32,7 +32,14 @@ export default function LLMNode({ data }: NodeProps<NodeData>) {
         {/* Model selector */}
         <select
           className="w-full text-xs text-white/70 bg-white/[0.05] rounded-lg px-2 py-1.5 border border-white/[0.06] outline-none focus:border-purple-500/50"
-          value={(data.config?.model as string) ?? LLM_MODELS[0]}
+          value={
+            // Show what will actually run for workflows saved with older model IDs
+            LLM_MODELS.includes(data.config?.model as string)
+              ? (data.config?.model as string)
+              : String(data.config?.model ?? "").endsWith("-lite")
+                ? "gemini-3.5-flash-lite"
+                : "gemini-3.8-flash"
+          }
           onChange={(e) =>
             data.onChange?.(data.id, { ...data.config, model: e.target.value })
           }
@@ -41,6 +48,17 @@ export default function LLMNode({ data }: NodeProps<NodeData>) {
             <option key={m} value={m} className="bg-[#1a1a1a]">{m}</option>
           ))}
         </select>
+
+        <label className="nodrag flex items-center gap-1.5 text-[10px] text-white/40">
+          <input
+            type="checkbox"
+            checked={data.config?.cache !== false}
+            onChange={(e) =>
+              data.onChange?.(data.id, { ...data.config, cache: e.target.checked })
+            }
+          />
+          Reuse result if inputs are unchanged
+        </label>
 
         {/* System prompt — only show when not wired */}
         {systemWired ? (

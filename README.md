@@ -2,14 +2,41 @@
 
 A dark-themed visual AI workflow builder inspired by Krea.ai. Drag, connect, and run AI pipelines using an intuitive node-based canvas — no code required.
 
-![NextFlow Canvas](https://raw.githubusercontent.com/your-username/nextflow/main/public/preview.png)
+**Re-running a workflow only executes the nodes whose inputs changed.**
+
+<!-- Record a demo, save it as public/demo.gif, then uncomment:
+![NextFlow demo](public/demo.gif)
+-->
+
+## How it works
+
+```mermaid
+flowchart LR
+  UI[Canvas] -->|run| API[Next.js API]
+  API --> DB[(Postgres)]
+  API --> O[Trigger.dev orchestrator]
+  O -->|cache hit| DB
+  O -->|cache miss| T[LLM / crop / frame tasks]
+  T --> G[Gemini]
+  T --> C[Cloudinary]
+  O -->|node status| DB
+  UI -->|polls every second| API
+```
 
 ## Features
 
 - **Visual node canvas** — drag and drop nodes, connect them with typed edges, and build complex AI pipelines visually
-- **LLM integration** — run Gemini models (2.5 Flash, 2.5 Pro, 2.5 Flash-Lite) with system prompts and multimodal image inputs
+- **LLM integration** — run Gemini models (3.8 Flash, 3.5 Flash-Lite) with system prompts and multimodal image inputs
 - **Media processing** — upload images/videos, crop images with FFmpeg, extract frames from video
-- **Async execution** — workflows run in the background via Trigger.dev with real-time status polling
+- **Async execution** — workflows run in the background via Trigger.dev
+- **Live node status** — each node shows waiting, running, done or failed
+- **Output caching** — LLM, crop and frame results are reused for 7 days when inputs match
+- **Token counts and timing** — shown on each LLM node
+- **Parallel branches** — independent nodes run at the same time
+- **Streaming** — LLM text appears while the model is responding
+- **Templates** — including a side-by-side model comparison
+- **Direct uploads** — the browser sends files straight to Cloudinary
+- **Run limits** — 5 runs per minute, 100 per day, 30 nodes per run
 - **Run history** — view past runs, node outputs, errors, and execution time in the right sidebar
 - **Auto-save** — canvas changes are debounced and saved automatically
 - **Undo/redo** — full history stack with ⌘Z / ⌘⇧Z support
@@ -27,7 +54,7 @@ A dark-themed visual AI workflow builder inspired by Krea.ai. Drag, connect, and
 | Database | Neon PostgreSQL + Prisma |
 | Task runner | Trigger.dev v4 |
 | LLM | Google Gemini API |
-| File uploads | Transloadit |
+| File uploads | Cloudinary |
 | Media | FFmpeg 7 (via Trigger.dev build extension) |
 | Deployment | Vercel |
 
@@ -36,9 +63,9 @@ A dark-themed visual AI workflow builder inspired by Krea.ai. Drag, connect, and
 | Node | Description |
 |---|---|
 | **Text** | Static text input — feeds into LLM prompts or other nodes |
-| **LLM** | Run any Gemini model with system prompt, user message, and optional images |
-| **Upload Image** | Upload JPG/PNG/WebP to Transloadit CDN |
-| **Upload Video** | Upload MP4/MOV/WebM to Transloadit CDN |
+| **LLM** | Run a Gemini model with system prompt, user message, and optional images |
+| **Upload Image** | Upload JPG/PNG/WebP to Cloudinary |
+| **Upload Video** | Upload MP4/MOV/WebM to Cloudinary |
 | **Crop Image** | FFmpeg-powered percentage-based image cropping |
 | **Extract Frame** | Extract a frame from video at a timestamp or percentage |
 | **Output** | Display final pipeline output |
@@ -47,18 +74,18 @@ A dark-themed visual AI workflow builder inspired by Krea.ai. Drag, connect, and
 
 ### Prerequisites
 
-- Node.js 18+
+- Node.js 20.9+
 - PostgreSQL database (Neon recommended)
 - Clerk account
 - Google AI Studio API key
 - Trigger.dev account
-- Transloadit account
+- Cloudinary account
 
 ### Installation
 
 ```bash
-git clone https://github.com/your-username/nextflow.git
-cd nextflow
+git clone https://github.com/RecurringNoob/NextFlow.git
+cd NextFlow
 npm install
 ```
 
@@ -83,10 +110,14 @@ GOOGLE_GENERATIVE_AI_API_KEY=
 # Trigger.dev
 TRIGGER_SECRET_KEY=
 
-# Transloadit
-TRANSLOADIT_KEY=
-TRANSLOADIT_SECRET=
+# Cloudinary
+CLOUDINARY_CLOUD_NAME=
+CLOUDINARY_API_KEY=
+CLOUDINARY_API_SECRET=   # server only
 ```
+
+Copy these from your Cloudinary dashboard.
+Set them locally, in Vercel and in Trigger.dev.
 
 ### Database Setup
 
@@ -107,6 +138,12 @@ npx trigger.dev@latest dev
 ```
 
 Open [http://localhost:3000](http://localhost:3000)
+
+## Tests
+
+```bash
+npm test
+```
 
 ## Project Structure
 
@@ -129,12 +166,12 @@ app/
 └── api/
     ├── workflows/                  # CRUD + run trigger
     ├── runs/                       # Status polling + results
-    └── upload/                     # Transloadit file upload
+    └── upload/sign/                # Signed upload parameters
 
 lib/
 ├── execution/
 │   ├── trigger-tasks/              # orchestrator, llm, crop-image, extract-frame
-│   ├── engine.ts                   # Local execution engine (dev/testing)
+│   ├── cache-key.ts                # Output cache keys
 │   └── toposort.ts                 # DAG topological sort + cycle detection
 ├── store/
 │   └── useWorkflowStore.ts         # Zustand canvas state

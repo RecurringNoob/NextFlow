@@ -5,6 +5,7 @@ import {
   useEffect,
   useImperativeHandle,
   useRef,
+  useState,
   forwardRef,
 } from "react";
 import ReactFlow, {
@@ -39,6 +40,7 @@ import ExtractFrameNode from "./nodes/ExtractFrameNode";
 import InputNode from "./nodes/InputNode";
 import OutputNode from "./nodes/OutputNode";
 
+import { wouldCreateCycle } from "@/lib/execution/would-create-cycle";
 import BottomToolbar, { type ToolMode } from "./BottomToolbar";
 import { useWorkflowStore } from "@/lib/store/useWorkflowStore";
 
@@ -190,23 +192,6 @@ function detectCycle(nodes: Node<NodeData>[], edges: RFEdge[]): string[] {
   return nodes.filter((n) => !visited.has(n.id)).map((n) => n.id);
 }
 
-function topologicalOrder(nodes: Node<NodeData>[], edges: RFEdge[]): string[] {
-  const inDegree: Record<string, number> = {};
-  const adj: Record<string, string[]> = {};
-  nodes.forEach((n) => { inDegree[n.id] = 0; adj[n.id] = []; });
-  edges.forEach((e) => { adj[e.source].push(e.target); inDegree[e.target]++; });
-  const queue = nodes.filter((n) => inDegree[n.id] === 0).map((n) => n.id);
-  const result: string[] = [];
-  while (queue.length) {
-    const cur = queue.shift()!;
-    result.push(cur);
-    for (const nb of adj[cur]) {
-      if (--inDegree[nb] === 0) queue.push(nb);
-    }
-  }
-  return result;
-}
-
 // ── Canvas inner ──────────────────────────────────────────────────────────────
 
 interface CanvasInnerProps {
@@ -239,6 +224,11 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
 
   const isLoadingRef = useRef(true);
   const isUndoRedo = useRef(false);
+  // True only after this workflow loaded successfully, so a failed load
+  // can never overwrite the saved graph with an empty canvas.
+  const hasLoadedRef = useRef(false);
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const [saveError, setSaveError] = useState<string | null>(null);
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const pendingHistoryRef = useRef<{ nodes: Node<NodeData>[]; edges: RFEdge[] } | null>(null);
 
@@ -289,9 +279,13 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
   useEffect(() => {
     async function load() {
       isLoadingRef.current = true;
+      hasLoadedRef.current = false;
       try {
         const res = await fetch(`/api/workflows/${workflowId}`);
-        if (!res.ok) return;
+        if (!res.ok) {
+          setSaveError("Could not load this workflow. Reload the page.");
+          return;
+        }
         const data: { graph: WorkflowGraph } = await res.json();
         if (!data?.graph) return;
 
@@ -319,8 +313,10 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
 
         setRfNodes(loadedNodes);
         setRfEdges(loadedEdges);
+        hasLoadedRef.current = true;
       } catch (err) {
         console.error("Workflow load failed:", err);
+        setSaveError("Could not load this workflow. Reload the page.");
       } finally {
         setTimeout(() => { isLoadingRef.current = false; }, 100);
       }
@@ -351,13 +347,16 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
     const selected = getNodes().filter((n) => n.selected);
     if (selected.length === 0) return;
     const OFFSET = 24;
-    const copies: Node<NodeData>[] = selected.map((n) => ({
-      ...n,
-      id: crypto.randomUUID(),
-      selected: false,
-      position: { x: n.position.x + OFFSET, y: n.position.y + OFFSET },
-      data: { ...n.data, id: crypto.randomUUID(), onChange: handleNodeChange },
-    }));
+    const copies: Node<NodeData>[] = selected.map((n) => {
+      const id = crypto.randomUUID();
+      return {
+        ...n,
+        id,
+        selected: false,
+        position: { x: n.position.x + OFFSET, y: n.position.y + OFFSET },
+        data: { ...n.data, id, onChange: handleNodeChange },
+      };
+    });
     setRfNodes((prev) => {
       const next = [...prev.map((n) => ({ ...n, selected: false })), ...copies];
       pendingHistoryRef.current = { nodes: next, edges: rfEdges };
@@ -400,32 +399,41 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
   // ── Auto-save ───────────────────────────────────────────────────────────
 
   useEffect(() => {
-    if (rfNodes.length === 0 || isUndoRedo.current || isLoadingRef.current) return;
-    const t = setTimeout(async () => {
-      try {
-        setIsSaving(true);
-        const graph = {
-          nodes: rfNodes.map((n) => ({
-            id: n.id,
-            type: n.data.type,
-            label: n.data.label,
-            config: { ...n.data.config, position: n.position },
-          })),
-          edges: rfEdges.map((e) => ({
-            id: e.id,
-            source: e.source,
-            sourceHandle: e.sourceHandle ?? null,
-            target: e.target,
-            targetHandle: e.targetHandle ?? null,
-          })),
-        };
-        await fetch(`/api/workflows/${workflowId}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ graph }),
-        });
-      } catch { /* silent */ }
-      finally { setIsSaving(false); }
+    if (!hasLoadedRef.current || isUndoRedo.current || isLoadingRef.current) return;
+    const t = setTimeout(() => {
+      const graph = {
+        nodes: rfNodes.map((n) => ({
+          id: n.id,
+          type: n.data.type,
+          label: n.data.label,
+          config: { ...n.data.config, position: n.position },
+        })),
+        edges: rfEdges.map((e) => ({
+          id: e.id,
+          source: e.source,
+          sourceHandle: e.sourceHandle ?? null,
+          target: e.target,
+          targetHandle: e.targetHandle ?? null,
+        })),
+      };
+      // Queue saves so an older request cannot land after a newer one.
+      saveQueueRef.current = saveQueueRef.current.then(async () => {
+        try {
+          setIsSaving(true);
+          const res = await fetch(`/api/workflows/${workflowId}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ graph }),
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          setSaveError(null);
+        } catch (err) {
+          console.error("Autosave failed:", err);
+          setSaveError("Changes not saved. Edit again to retry.");
+        } finally {
+          setIsSaving(false);
+        }
+      });
     }, 800);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -453,6 +461,12 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
     );
   }
 
+  function setRunInfo(info: Record<string, string>) {
+    setRfNodes((nds) =>
+      nds.map((n) => ({ ...n, data: { ...n.data, runInfo: info[n.id] } }))
+    );
+  }
+
   function stopPolling() {
     if (pollingRef.current) {
       clearInterval(pollingRef.current);
@@ -460,44 +474,65 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
     }
   }
 
+  // Poll until the run finishes, updating each node as its status changes
   async function pollRunStatus(runId: string) {
     stopPolling();
+    let inFlight = false;
+    let errors = 0;
+
+    const finish = () => {
+      stopPolling();
+      setIsRunning(false);
+      setRunningNodes(new Set());
+    };
+
     pollingRef.current = setInterval(async () => {
+      if (inFlight) return; // never let an older response overwrite a newer one
+      inFlight = true;
       try {
-        const res = await fetch(`/api/runs/${runId}/status`);
-        if (!res.ok) return;
-        const status = await res.json();
+        const res = await fetch(`/api/runs/${runId}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const run = await res.json();
+        errors = 0;
 
-        if (["SUCCESS", "FAILED", "PARTIAL"].includes(status.status)) {
-          stopPolling();
-          setIsRunning(false);
-          setRunningNodes(new Set());
+        const outputs: Record<string, unknown> = {};
+        const info: Record<string, string> = {};
+        const running = new Set<string>();
+        const failed = new Set<string>();
 
-          const runRes = await fetch(`/api/runs/${runId}`);
-          if (runRes.ok) {
-            const runData = await runRes.json();
-            const outputs: Record<string, unknown> = {};
-            const failed = new Set<string>();
-
-            for (const nr of runData.nodeRuns ?? []) {
-              if (nr.outputs?.value !== undefined) {
-                outputs[nr.nodeId] = nr.outputs;
-              }
-              if (nr.status === "FAILED") {
-                failed.add(nr.nodeId);
-              }
-            }
-
-            mergeOutputs(outputs);
-            if (failed.size > 0) setFailedNodes(failed);
-          }
+        for (const nr of run.nodeRuns ?? []) {
+          if (nr.outputs?.value !== undefined) outputs[nr.nodeId] = nr.outputs;
+          if (nr.status === "PENDING") info[nr.nodeId] = "waiting";
+          else if (nr.status === "RUNNING") {
+            info[nr.nodeId] = "running";
+            running.add(nr.nodeId);
+          } else if (nr.status === "FAILED") {
+            info[nr.nodeId] = "failed";
+            failed.add(nr.nodeId);
+          } else if (nr.cachedOutput) info[nr.nodeId] = "cached, not re-run";
+          else if (nr.tokensUsed) {
+            const seconds = nr.durationMs ? ` · ${(nr.durationMs / 1000).toFixed(1)}s` : "";
+            info[nr.nodeId] = `${nr.tokensUsed.toLocaleString()} tokens${seconds}`;
+          } else info[nr.nodeId] = "done";
         }
-      } catch {
-        stopPolling();
-        setIsRunning(false);
-        setRunningNodes(new Set());
+
+        mergeOutputs(outputs);
+        setRunInfo(info);
+        setRunningNodes(running);
+        setFailedNodes(failed);
+
+        if (["SUCCESS", "FAILED", "PARTIAL"].includes(run.status)) finish();
+      } catch (err) {
+        // Tolerate brief network errors
+        if (++errors >= 5) {
+          console.error("Polling failed:", err);
+          finish();
+          window.alert("Lost contact with the run. Check run history.");
+        }
+      } finally {
+        inFlight = false;
       }
-    }, 1500);
+    }, 1000);
   }
 
   useEffect(() => () => stopPolling(), []);
@@ -584,6 +619,12 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
         return;
       }
 
+      if (wouldCreateCycle(rfEdges, params.source!, params.target!)) {
+        setRejectedSourceId(params.source!);
+        setTimeout(() => setRejectedSourceId(null), 1500);
+        return;
+      }
+
       const newEdgeId = crypto.randomUUID();
       const newEdge = { ...params, id: newEdgeId, ...defaultEdgeOptions };
       setRfEdges((prev) => {
@@ -595,7 +636,7 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
       setTimeout(() => setFlashEdgeId(null), 300);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [rfNodes]
+    [rfNodes, rfEdges]
   );
 
   // ── Run workflow ────────────────────────────────────────────────────────
@@ -612,15 +653,7 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
 
     try {
       setIsRunning(true);
-
-      const order = topologicalOrder(rfNodes, rfEdges);
-      const animateSet = nodeIds ? new Set(nodeIds) : new Set(order);
-      for (const nodeId of order) {
-        if (!animateSet.has(nodeId)) continue;
-        setRunningNodes(new Set([nodeId]));
-        await new Promise((r) => setTimeout(r, 150));
-      }
-      setRunningNodes(new Set(nodeIds ?? rfNodes.map((n) => n.id)));
+      setRunInfo({});
 
       const res = await fetch(`/api/workflows/${workflowId}/run`, {
         method: "POST",
@@ -635,6 +668,7 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
       await pollRunStatus(data.runId!);
     } catch (err) {
       console.error("Run failed:", err);
+      window.alert(err instanceof Error ? err.message : "Run failed");
       setIsRunning(false);
       setRunningNodes(new Set());
     }
@@ -698,6 +732,15 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
         <div className="w-1 h-1 rounded-full bg-purple-400 animate-pulse shadow-[0_0_8px_#8b5cf6]" />
         <span className="text-[10px] text-white/35">Saving…</span>
       </div>
+
+      {saveError && (
+        <div
+          role="alert"
+          className="absolute top-12 right-3 z-10 px-3 py-1.5 rounded-lg bg-red-950 border border-red-500/40 text-[11px] text-red-200"
+        >
+          {saveError}
+        </div>
+      )}
 
       {toolMode !== "pointer" && (
         <div className="absolute top-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#1a1a1a] border border-white/[0.08] shadow-lg pointer-events-none select-none">

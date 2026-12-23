@@ -10,6 +10,10 @@ import { sliceGraph, deriveScope } from "@/lib/execution/slice-graph";
 import type { WorkflowGraph } from "@/lib/types/workflow";
 import type { BaseNode } from "@/lib/types/node";
 
+const MAX_RUNS_PER_MINUTE = 5;
+const MAX_RUNS_PER_DAY = 100;
+const MAX_NODES_PER_RUN = 30;
+
 export async function POST(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
@@ -60,16 +64,44 @@ export async function POST(
   const scope = deriveScope(fullGraph, nodeIds);
   const graph = nodeIds ? sliceGraph(fullGraph, nodeIds) : fullGraph;
 
-  // Create WorkflowRun immediately (history shows in-progress right away)
-  const workflowRun = await prisma.workflowRun.create({
-    data: {
-      workflowId: workflow.id,
-      userId,
-      status: "RUNNING",
-      scope,
-      graphSnapshot: graph, // snapshot of the SLICED graph, not the full one
-    },
+  if (graph.nodes.length > MAX_NODES_PER_RUN) {
+    return Response.json(
+      { error: `A run is limited to ${MAX_NODES_PER_RUN} nodes` },
+      { status: 422 }
+    );
+  }
+
+  // Check the limits and create the run under a per-user lock, so parallel
+  // requests cannot all pass the check at once.
+  const workflowRun = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${userId}))`;
+
+    const since = (ms: number) => ({
+      where: { userId, startedAt: { gte: new Date(Date.now() - ms) } },
+    });
+    const lastMinute = await tx.workflowRun.count(since(60_000));
+    const lastDay = await tx.workflowRun.count(since(86_400_000));
+    if (lastMinute >= MAX_RUNS_PER_MINUTE || lastDay >= MAX_RUNS_PER_DAY) {
+      return null;
+    }
+
+    return tx.workflowRun.create({
+      data: {
+        workflowId: workflow.id,
+        userId,
+        status: "RUNNING",
+        scope,
+        graphSnapshot: graph, // snapshot of the SLICED graph, not the full one
+      },
+    });
   });
+
+  if (!workflowRun) {
+    return Response.json(
+      { error: "Run limit reached. Try again later." },
+      { status: 429, headers: { "Retry-After": "60" } }
+    );
+  }
 
   // Create NodeRun rows for every node in the execution graph
   await prisma.nodeRun.createMany({
@@ -78,7 +110,7 @@ export async function POST(
       nodeId: node.id,
       nodeType: node.type,
       nodeLabel: node.label,
-      status: "RUNNING",
+      status: "PENDING",
     })),
   });
 

@@ -51,6 +51,7 @@ export default function CropImageNode({ data }: NodeProps<NodeData>) {
       typeLabel="Crop Image"
       accentColor="bg-yellow-400"
       output={data.output}
+      runInfo={data.runInfo}
       handles={[
         { id: "image_url", label: "image", type: "target", position: Position.Left, color: "#facc15" },
         { id: "x_percent", label: "x%", type: "target", position: Position.Left, color: "#fde047" },

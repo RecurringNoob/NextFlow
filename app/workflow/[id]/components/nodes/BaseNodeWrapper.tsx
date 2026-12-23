@@ -31,6 +31,7 @@ interface BaseNodeWrapperProps {
   children: ReactNode;
   handles?: NodeHandle[];
   output?: unknown;
+  runInfo?: string;
   isRunning?: boolean;
   width?: number;
   selected?: boolean;
@@ -272,6 +273,7 @@ export default function BaseNodeWrapper({
   children,
   handles = [],
   output,
+  runInfo,
   isRunning,
   width = 220,
   selected = false,
@@ -412,6 +414,10 @@ export default function BaseNodeWrapper({
               </div>
             </div>
           </div>
+        )}
+
+        {runInfo && (
+          <p className="px-3 pb-2 text-[9px] text-white/35 font-mono">{runInfo}</p>
         )}
 
         {/* Left handles */}

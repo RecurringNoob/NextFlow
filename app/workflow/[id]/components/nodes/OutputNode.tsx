@@ -10,6 +10,7 @@ export default function OutputNode({ data }: NodeProps<NodeData>) {
       label="Output"
       typeLabel="Output"
       accentColor="bg-gray-400"
+      runInfo={data.runInfo}
       handles={[
         { id: "input", label: "in", type: "target", position: Position.Left, color: "#9ca3af" },
       ]}

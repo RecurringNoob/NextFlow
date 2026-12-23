@@ -1,12 +1,52 @@
 // lib/execution/trigger-tasks/orchestrator.ts
 
-import { task } from "@trigger.dev/sdk";
+import { task, batch } from "@trigger.dev/sdk";
 import { prisma } from "@/lib/prisma";
 import { Prisma } from "@prisma/client";
 
 import type { WorkflowGraph } from "@/lib/types/workflow";
 import type { BaseNode, Edge } from "@/lib/types/node";
 import type { ExecutionValue } from "@/lib/types/execution";
+import { buildCacheKey } from "@/lib/execution/cache-key";
+import { buildWaves } from "@/lib/execution/waves";
+import { failRun } from "@/lib/execution/fail-run";
+
+const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+interface NodeResult {
+  output: ExecutionValue;
+  tokensUsed: number | null;
+  cached: boolean;
+}
+
+// A cache problem must never fail a node, so both helpers swallow errors
+async function readCache(cacheKey: string): Promise<ExecutionValue | undefined> {
+  try {
+    const hit = await prisma.nodeOutputCache.findUnique({ where: { cacheKey } });
+    if (!hit || hit.expiresAt < new Date()) return undefined;
+    return (hit.output as { value: ExecutionValue }).value;
+  } catch (err) {
+    console.warn("Cache read failed:", err);
+    return undefined;
+  }
+}
+
+async function writeCache(cacheKey: string, nodeType: string, value: ExecutionValue) {
+  try {
+    const data = {
+      nodeType,
+      output: { value } as Prisma.InputJsonValue,
+      expiresAt: new Date(Date.now() + CACHE_TTL_MS),
+    };
+    await prisma.nodeOutputCache.upsert({
+      where: { cacheKey },
+      create: { cacheKey, ...data },
+      update: data,
+    });
+  } catch (err) {
+    console.warn("Cache write failed:", err);
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Config key normalisation
@@ -73,25 +113,44 @@ function resolveInputs(
 }
 
 // ---------------------------------------------------------------------------
-// Single-node execution
+// Node preparation
 //
-// ⚠️  TRIGGER.DEV LIMITATION: triggerAndWait() cannot be called inside
-//     Promise.all() — parallel child-task waits are not supported.
-//     All sub-task calls MUST be sequentially awaited in the parent task.
-//     We handle this by executing nodes within each wave one-by-one below.
+// Simple nodes resolve immediately. The others describe a child task, so that
+// a whole wave can be started together with batch.triggerByTaskAndWait().
+// (Calling triggerAndWait() inside Promise.all() is not supported.)
 // ---------------------------------------------------------------------------
 
-async function executeNode(
+interface TaskResult {
+  output: ExecutionValue;
+  tokensUsed?: number | null;
+  durationMs?: number;
+}
+
+type Prepared =
+  | { kind: "value"; output: ExecutionValue }
+  | {
+      kind: "task";
+      task: unknown;
+      cacheParams: unknown;
+      payload: unknown;
+      read: (output: unknown) => TaskResult;
+    };
+
+async function prepareNode(
   node: BaseNode,
-  inputs: Record<string, ExecutionValue>
-): Promise<ExecutionValue> {
+  inputs: Record<string, ExecutionValue>,
+  workflowRunId: string
+): Promise<Prepared> {
+  const value = (output: ExecutionValue): Prepared => ({ kind: "value", output });
+  const asOutput = (output: unknown): TaskResult => ({ output: output as ExecutionValue });
+
   switch (node.type) {
     case "TEXT":
     case "INPUT":
-      return (inputs["text"] as string) ?? node.config.text ?? "";
+      return value((inputs["text"] as string) ?? node.config.text ?? "");
 
     case "UPLOAD_IMAGE":
-      return (
+      return value(
         (inputs["image_url"] as string) ??
         (inputs["imageUrl"] as string) ??
         node.config.imageUrl ??
@@ -99,7 +158,7 @@ async function executeNode(
       );
 
     case "UPLOAD_VIDEO":
-      return (
+      return value(
         (inputs["video_url"] as string) ??
         (inputs["videoUrl"] as string) ??
         node.config.videoUrl ??
@@ -107,12 +166,12 @@ async function executeNode(
       );
 
     case "OUTPUT":
-      return inputs["input"] ?? null;
+      return value(inputs["input"] ?? null);
 
     case "LLM": {
-      const { llmTask } = await import("./llm");
-      const handle = await llmTask.triggerAndWait({
-        model: String(inputs["model"] ?? node.config.model ?? "gemini-2.0-flash"),
+      const { llmTask, resolveModel } = await import("./llm");
+      const params = {
+        model: resolveModel(String(inputs["model"] ?? node.config.model ?? "")),
         systemPrompt:
           (inputs["system_prompt"] as string | undefined) ??
           (inputs["systemPrompt"] as string | undefined),
@@ -120,74 +179,43 @@ async function executeNode(
           inputs["user_message"] ?? inputs["userMessage"] ?? ""
         ),
         images: inputs["images"] as string[] | undefined,
-      });
-      if (!handle.ok) throw new Error(String(handle.error ?? "LLM task failed"));
-      return handle.output;
+      };
+      return {
+        kind: "task",
+        task: llmTask,
+        cacheParams: params,
+        payload: { ...params, progress: { workflowRunId, nodeId: node.id } },
+        read: (output) => {
+          const o = output as { text: string; tokensUsed: number | null; durationMs: number };
+          return { output: o.text, tokensUsed: o.tokensUsed, durationMs: o.durationMs };
+        },
+      };
     }
 
     case "CROP_IMAGE": {
       const { cropImageTask } = await import("./crop-image");
-      const handle = await cropImageTask.triggerAndWait({
+      const params = {
         image_url: String(inputs["image_url"] ?? inputs["imageUrl"] ?? ""),
         x_percent: Number(inputs["x_percent"] ?? inputs["xPercent"] ?? 0),
         y_percent: Number(inputs["y_percent"] ?? inputs["yPercent"] ?? 0),
         width_percent: Number(inputs["width_percent"] ?? inputs["widthPercent"] ?? 100),
         height_percent: Number(inputs["height_percent"] ?? inputs["heightPercent"] ?? 100),
-      });
-      if (!handle.ok) throw new Error(String(handle.error ?? "Crop task failed"));
-      return handle.output;
+      };
+      return { kind: "task", task: cropImageTask, cacheParams: params, payload: params, read: asOutput };
     }
 
     case "EXTRACT_FRAME": {
       const { extractFrameTask } = await import("./extract-frame");
-      const handle = await extractFrameTask.triggerAndWait({
+      const params = {
         video_url: String(inputs["video_url"] ?? inputs["videoUrl"] ?? ""),
         timestamp: inputs["timestamp"] as number | string | undefined,
-      });
-      if (!handle.ok) throw new Error(String(handle.error ?? "Extract frame task failed"));
-      return handle.output;
+      };
+      return { kind: "task", task: extractFrameTask, cacheParams: params, payload: params, read: asOutput };
     }
 
     default:
       throw new Error(`Unknown node type: ${(node as BaseNode).type}`);
   }
-}
-
-// ---------------------------------------------------------------------------
-// BFS wave builder — unchanged, logic is correct
-// ---------------------------------------------------------------------------
-
-function buildWaves(nodes: BaseNode[], edges: Edge[]): string[][] {
-  const inDegree = new Map<string, number>();
-  const dependents = new Map<string, string[]>();
-
-  for (const node of nodes) {
-    inDegree.set(node.id, 0);
-    dependents.set(node.id, []);
-  }
-
-  for (const edge of edges) {
-    inDegree.set(edge.target, (inDegree.get(edge.target) ?? 0) + 1);
-    dependents.get(edge.source)?.push(edge.target);
-  }
-
-  const waves: string[][] = [];
-  let frontier = nodes.filter((n) => inDegree.get(n.id) === 0).map((n) => n.id);
-
-  while (frontier.length > 0) {
-    waves.push(frontier);
-    const next: string[] = [];
-    for (const nodeId of frontier) {
-      for (const dep of dependents.get(nodeId) ?? []) {
-        const remaining = (inDegree.get(dep) ?? 0) - 1;
-        inDegree.set(dep, remaining);
-        if (remaining === 0) next.push(dep);
-      }
-    }
-    frontier = next;
-  }
-
-  return waves;
 }
 
 // ---------------------------------------------------------------------------
@@ -197,18 +225,21 @@ function buildWaves(nodes: BaseNode[], edges: Edge[]): string[][] {
 async function markNodeSuccess(
   workflowRunId: string,
   nodeId: string,
-  output: ExecutionValue,
+  { output, tokensUsed, cached }: NodeResult,
   inputs: Record<string, ExecutionValue>,
-  startedAt: Date
+  startedAt: Date,
+  durationMs = Date.now() - startedAt.getTime()
 ) {
   await prisma.nodeRun.updateMany({
     where: { workflowRunId, nodeId },
     data: {
       status: "SUCCESS",
+      tokensUsed,
+      cachedOutput: cached,
       outputs: { value: output } as Prisma.InputJsonValue,
       inputs: inputs as Prisma.InputJsonValue,
       completedAt: new Date(),
-      durationMs: Date.now() - startedAt.getTime(),
+      durationMs,
     },
   });
 }
@@ -237,59 +268,115 @@ async function markNodeFailed(
 export const orchestratorTask = task({
   id: "workflow-orchestrator",
 
+  onFailure: async ({ payload }: { payload: { workflowRunId: string } }) => {
+    await failRun(payload.workflowRunId, "The workflow worker failed");
+  },
+
   run: async (payload: { workflowRunId: string; graph: WorkflowGraph }) => {
     const { workflowRunId, graph } = payload;
 
     const outputs: Record<string, ExecutionValue> = {};
     const failedNodes = new Set<string>();
 
+    const { userId } = await prisma.workflowRun.findUniqueOrThrow({
+      where: { id: workflowRunId },
+      select: { userId: true },
+    });
+
     const waves = buildWaves(graph.nodes, graph.edges);
 
+    const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
     for (const wave of waves) {
-      // ⚠️  Execute nodes within each wave SEQUENTIALLY — not via Promise.all.
-      //
-      // Trigger.dev does not support calling triggerAndWait() in parallel
-      // (i.e. inside Promise.all). Doing so throws:
-      //   "Parallel waits are not supported"
-      //
-      // Nodes within the same wave are logically independent (no data
-      // dependency between them), so sequential execution is always correct —
-      // it's only slightly slower than true parallelism for nodes in the same
-      // wave (e.g. CROP_IMAGE and EXTRACT_FRAME running in the same phase).
+      const queued: {
+        nodeId: string;
+        inputs: Record<string, ExecutionValue>;
+        startedAt: Date;
+        cacheKey: string;
+        prepared: Extract<Prepared, { kind: "task" }>;
+      }[] = [];
+
+      const fail = async (nodeId: string, error: string, startedAt: Date) => {
+        failedNodes.add(nodeId);
+        await markNodeFailed(workflowRunId, nodeId, error, startedAt);
+      };
+
+      const succeed = async (
+        nodeId: string,
+        result: NodeResult,
+        inputs: Record<string, ExecutionValue>,
+        startedAt: Date,
+        durationMs?: number
+      ) => {
+        outputs[nodeId] = result.output;
+        await markNodeSuccess(workflowRunId, nodeId, result, inputs, startedAt, durationMs);
+      };
+
+      // 1. Finish simple and cached nodes, and queue the rest
       for (const nodeId of wave) {
         const node = graph.nodes.find((n) => n.id === nodeId)!;
         const startedAt = new Date();
 
-        // Check if any direct upstream parent failed
         const upstreamFailed = graph.edges
           .filter((e) => e.target === nodeId)
           .some((e) => failedNodes.has(e.source));
-
         if (upstreamFailed) {
-          failedNodes.add(nodeId);
-          await markNodeFailed(
-            workflowRunId,
-            nodeId,
-            "Skipped: upstream node failed",
-            startedAt
-          );
+          await fail(nodeId, "Skipped: upstream node failed", startedAt);
           continue;
         }
 
         try {
+          await prisma.nodeRun.updateMany({
+            where: { workflowRunId, nodeId },
+            data: { status: "RUNNING", startedAt },
+          });
           const inputs = resolveInputs(node, graph.edges, outputs);
-          const output = await executeNode(node, inputs);
-          outputs[nodeId] = output;
-          await markNodeSuccess(workflowRunId, nodeId, output, inputs, startedAt);
+          const prepared = await prepareNode(node, inputs, workflowRunId);
+
+          if (prepared.kind === "value") {
+            await succeed(nodeId, { output: prepared.output, tokensUsed: null, cached: false }, inputs, startedAt);
+            continue;
+          }
+
+          const cacheKey = buildCacheKey(userId, node.type, prepared.cacheParams);
+          const hit = node.config.cache !== false ? await readCache(cacheKey) : undefined;
+          if (hit !== undefined) {
+            await succeed(nodeId, { output: hit, tokensUsed: 0, cached: true }, inputs, startedAt);
+            continue;
+          }
+
+          queued.push({ nodeId, inputs, startedAt, cacheKey, prepared });
         } catch (err) {
-          failedNodes.add(nodeId);
-          await markNodeFailed(
-            workflowRunId,
-            nodeId,
-            err instanceof Error ? err.message : String(err),
-            startedAt
-          );
+          await fail(nodeId, message(err), startedAt);
         }
+      }
+
+      if (queued.length === 0) continue;
+
+      // 2. Run the queued nodes in parallel. Results come back in input order.
+      let runs: { ok: boolean; output?: unknown; error?: unknown }[];
+      try {
+        const result = await batch.triggerByTaskAndWait(
+          queued.map((q) => ({ task: q.prepared.task, payload: q.prepared.payload })) as never
+        );
+        runs = (result as unknown as { runs: typeof runs }).runs;
+      } catch (err) {
+        for (const q of queued) await fail(q.nodeId, message(err), q.startedAt);
+        continue;
+      }
+
+      // 3. Record each result
+      for (const [i, q] of queued.entries()) {
+        const run = runs[i];
+        if (!run?.ok) {
+          const error = run?.error as { message?: string } | undefined;
+          await fail(q.nodeId, error?.message ?? String(run?.error ?? "Task failed"), q.startedAt);
+          continue;
+        }
+        const { output, tokensUsed = null, durationMs } = q.prepared.read(run.output);
+        const type = graph.nodes.find((n) => n.id === q.nodeId)!.type;
+        await writeCache(q.cacheKey, type, output);
+        await succeed(q.nodeId, { output, tokensUsed, cached: false }, q.inputs, q.startedAt, durationMs);
       }
     }
 

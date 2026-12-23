@@ -24,6 +24,7 @@ import {
   FileDown,
   Check,
 } from "lucide-react";
+import { TEMPLATES } from "@/lib/templates";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -324,13 +325,17 @@ export default function DashboardPage() {
   }
 
   // ── Create workflow ─────────────────────────────────────────────────────────
-  async function createWorkflow() {
+  async function createWorkflow(template?: (typeof TEMPLATES)[number]) {
     setCreating(true);
     try {
       const res = await fetch("/api/workflows", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: "Untitled", graph: { nodes: [], edges: [] } }),
+        body: JSON.stringify(
+          template
+            ? { name: template.name, description: template.description, graph: template.graph }
+            : { name: "Untitled", graph: { nodes: [], edges: [] } }
+        ),
       });
       if (res.ok) {
         const wf = await res.json();
@@ -498,9 +503,9 @@ export default function DashboardPage() {
             </div>
             <h1 className="text-3xl font-semibold text-white/90 mb-2">Your Workflows</h1>
             <p className="text-sm text-white/40 mb-6">Build, connect, and run AI pipelines visually.</p>
-            <div className="flex gap-3">
+            <div className="flex flex-wrap gap-3">
               <button
-                onClick={createWorkflow}
+                onClick={() => createWorkflow()}
                 disabled={creating}
                 className="flex items-center gap-2 px-5 py-2.5 bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white text-sm font-medium rounded-xl transition-colors"
               >
@@ -511,6 +516,17 @@ export default function DashboardPage() {
                 )}
                 New Workflow
               </button>
+              {TEMPLATES.map((t) => (
+                <button
+                  key={t.name}
+                  onClick={() => createWorkflow(t)}
+                  disabled={creating}
+                  title={t.description}
+                  className="px-4 py-2.5 bg-white/[0.06] hover:bg-white/[0.09] border border-white/[0.06] text-white/60 hover:text-white/80 disabled:opacity-50 text-sm rounded-xl transition-colors"
+                >
+                  {t.name}
+                </button>
+              ))}
               <label className="flex items-center gap-2 px-4 py-2.5 bg-white/[0.06] hover:bg-white/[0.09] border border-white/[0.06] text-white/60 hover:text-white/80 text-sm rounded-xl transition-colors cursor-pointer">
                 <Upload size={14} />
                 Import
@@ -603,7 +619,7 @@ export default function DashboardPage() {
                   </div>
                   <p className="text-sm text-white/30">No workflows yet</p>
                   <button
-                    onClick={createWorkflow}
+                    onClick={() => createWorkflow()}
                     className="flex items-center gap-1.5 px-4 py-2 bg-purple-600 hover:bg-purple-500 text-white text-xs rounded-xl transition-colors"
                   >
                     <Plus size={13} />
@@ -616,7 +632,7 @@ export default function DashboardPage() {
             <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-4">
               {/* New workflow card */}
               <button
-                onClick={createWorkflow}
+                onClick={() => createWorkflow()}
                 disabled={creating}
                 className="group h-[220px] bg-[#0d0d0d] border border-dashed border-white/[0.08] hover:border-purple-500/40 rounded-2xl flex flex-col items-center justify-center gap-3 transition-all hover:bg-purple-500/[0.03]"
               >

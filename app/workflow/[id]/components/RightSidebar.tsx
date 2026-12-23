@@ -18,7 +18,7 @@ interface NodeRunRecord {
   nodeId: string;
   nodeType: string;
   nodeLabel?: string;
-  status: "SUCCESS" | "FAILED" | "RUNNING" | "success" | "failed" | "running";
+  status: "PENDING" | "SUCCESS" | "FAILED" | "RUNNING" | "pending" | "success" | "failed" | "running";
   durationMs?: number;
   input?: string | number | null;
   output?: string | number | null;

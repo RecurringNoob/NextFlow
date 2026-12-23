@@ -120,6 +120,17 @@ model WebhookEvent {
 }
 
 ///////////////////////////////////////////////////////
+// ─── UPLOAD EVENT (RATE LIMIT) ─────────────────────
+///////////////////////////////////////////////////////
+model UploadEvent {
+  id        String   @id @default(cuid())
+  userId    String
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+}
+
+///////////////////////////////////////////////////////
 // ─── ENUMS ─────────────────────────────────────────
 ///////////////////////////////////////////////////////
 enum RunScope {
@@ -129,6 +140,7 @@ enum RunScope {
 }
 
 enum RunStatus {
+  PENDING
   RUNNING
   SUCCESS
   FAILED

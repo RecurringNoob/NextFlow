@@ -16,6 +16,8 @@ export type NodeConfig = Record<string, unknown>;
 export type NodeData = BaseNode & {
   config: NodeConfig;
   output?: string | number | null;
+  /** Short note about the last run, e.g. "cached" or "120 tokens". Not saved. */
+  runInfo?: string;
   /**
    * Injected by Canvas.displayNodes — list of targetHandle IDs that have
    * an incoming edge. Nodes use this to switch between editable fields

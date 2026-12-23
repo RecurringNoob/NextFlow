@@ -13,7 +13,8 @@ import { writeFile, readFile, unlink } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
 import { randomUUID } from "crypto";
-import { uploadFileBuffer } from "@/lib/transloadit";
+import { uploadFileBuffer } from "@/lib/storage";
+import { fetchStoredFile } from "@/lib/safe-fetch";
 
 // ---------------------------------------------------------------------------
 // Types — keys must match the handle names the orchestrator passes
@@ -103,12 +104,7 @@ export const cropImageTask = task({
     const outputPath = join(tmpdir(), `${runId}-cropped.png`);
 
     try {
-      const sourceRes = await fetch(image_url);
-      if (!sourceRes.ok) {
-        throw new Error(
-          `Failed to fetch source image: ${image_url} (HTTP ${sourceRes.status})`
-        );
-      }
+      const sourceRes = await fetchStoredFile(image_url);
       await writeFile(inputPath, Buffer.from(await sourceRes.arrayBuffer()));
 
       // ------------------------------------------------------------------
@@ -133,7 +129,7 @@ export const cropImageTask = task({
       ]);
 
       // ------------------------------------------------------------------
-      // 5. Upload to Transloadit and return CDN URL
+      // 5. Upload to storage and return the public URL
       // ------------------------------------------------------------------
       const croppedBuffer = await readFile(outputPath);
       const result = await uploadFileBuffer(
