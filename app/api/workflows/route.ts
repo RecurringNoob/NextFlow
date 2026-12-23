@@ -19,7 +19,7 @@ export async function POST(req: Request) {
       update: {},
       create: {
         id: userId,
-        email: "unknown@example.com",
+        email: `${userId}@unknown.invalid`,
       },
     });
 

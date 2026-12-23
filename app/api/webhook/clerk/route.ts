@@ -53,7 +53,7 @@ export async function POST(req: Request) {
             (e) => e.id === primaryEmailId
           )?.email_address ||
           event.data.email_addresses?.[0]?.email_address ||
-          "unknown@example.com";
+          `${event.data.id}@unknown.invalid`;
 
         await prisma.user.upsert({
           where: { id: event.data.id },

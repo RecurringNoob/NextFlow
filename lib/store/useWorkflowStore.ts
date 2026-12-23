@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { type Node, type Edge as RFEdge } from "reactflow";
 import type { NodeData } from "@/lib/types/ui";
+import { serializeGraph } from "@/lib/editor-state";
 import type { ToolMode } from "@/app/workflow/[id]/components/BottomToolbar";
 
 interface HistoryEntry {
@@ -46,6 +47,8 @@ interface WorkflowState {
   history: HistoryEntry[];
   historyIndex: number;
   pushHistory: (nodes: Node<NodeData>[], edges: RFEdge[]) => void;
+  /** Start a fresh history, e.g. when a different workflow is opened. */
+  resetHistory: (nodes: Node<NodeData>[], edges: RFEdge[]) => void;
   undo: () => void;
   redo: () => void;
 }
@@ -103,10 +106,17 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
 
   pushHistory: (nodes, edges) =>
     set((state) => {
+      // Selection, run output and the like are not undo steps
+      const current = state.history[state.historyIndex];
+      const key = (n: Node<NodeData>[], e: RFEdge[]) => JSON.stringify(serializeGraph(n, e));
+      if (current && key(current.nodes, current.edges) === key(nodes, edges)) return state;
+
       const slice = state.history.slice(0, state.historyIndex + 1);
       const next = [...slice, { nodes, edges }].slice(-50);
       return { history: next, historyIndex: next.length - 1 };
     }),
+
+  resetHistory: (nodes, edges) => set({ history: [{ nodes, edges }], historyIndex: 0 }),
 
   undo: () => {
     const { history, historyIndex, setNodes, setEdges } = get();

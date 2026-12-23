@@ -43,6 +43,7 @@ import OutputNode from "./nodes/OutputNode";
 import { wouldCreateCycle } from "@/lib/execution/would-create-cycle";
 import BottomToolbar, { type ToolMode } from "./BottomToolbar";
 import { useWorkflowStore } from "@/lib/store/useWorkflowStore";
+import { serializeGraph, historyShortcut } from "@/lib/editor-state";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -223,35 +224,19 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
   useEffect(() => { setEdges(rfEdges); }, [rfEdges, setEdges]);
 
   const isLoadingRef = useRef(true);
-  const isUndoRedo = useRef(false);
   // True only after this workflow loaded successfully, so a failed load
   // can never overwrite the saved graph with an empty canvas.
   const hasLoadedRef = useRef(false);
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const [saveError, setSaveError] = useState<string | null>(null);
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const pendingHistoryRef = useRef<{ nodes: Node<NodeData>[]; edges: RFEdge[] } | null>(null);
 
-  // Flush pending history after state commits
+  // Record every settled change (add, delete, move, edit, connect) as one undo step
   useEffect(() => {
-    if (isLoadingRef.current) return;
-    if (pendingHistoryRef.current) {
-      pushHistory(pendingHistoryRef.current.nodes, pendingHistoryRef.current.edges);
-      pendingHistoryRef.current = null;
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rfNodes, rfEdges]);
-
-  // Detect undo/redo by watching historyIndex
-  const prevHistoryIndex = useRef(historyIndex);
-  useEffect(() => {
-    if (historyIndex !== prevHistoryIndex.current) {
-      prevHistoryIndex.current = historyIndex;
-      setRfNodes(nodes.map((n) => ({ ...n, data: { ...n.data, onChange: handleNodeChange } })));
-      setRfEdges(edges);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [historyIndex]);
+    if (!hasLoadedRef.current || rfNodes.some((n) => n.dragging)) return;
+    const t = setTimeout(() => pushHistory(rfNodes, rfEdges), 400);
+    return () => clearTimeout(t);
+  }, [rfNodes, rfEdges, pushHistory]);
 
   const { screenToFlowPosition, getNodes } = useReactFlow();
 
@@ -308,8 +293,7 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
           ...defaultEdgeOptions,
         }));
 
-        useWorkflowStore.getState().pushHistory(loadedNodes, loadedEdges);
-        prevHistoryIndex.current = useWorkflowStore.getState().historyIndex;
+        useWorkflowStore.getState().resetHistory(loadedNodes, loadedEdges);
 
         setRfNodes(loadedNodes);
         setRfEdges(loadedEdges);
@@ -327,18 +311,34 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
 
   // ── History helpers ─────────────────────────────────────────────────────
 
+  // Put the store's current history entry on the canvas, keeping the latest run results
+  function applyHistory() {
+    const entry = useWorkflowStore.getState();
+    setRfNodes((current) =>
+      entry.nodes.map((n) => {
+        const data = current.find((c) => c.id === n.id)?.data ?? n.data;
+        return {
+          ...n,
+          data: { ...n.data, output: data.output, runInfo: data.runInfo, onChange: handleNodeChange },
+        };
+      })
+    );
+    setRfEdges(entry.edges);
+  }
+
+  // Record any change still waiting on the timer first, so it is what gets undone
   function undo() {
-    if (historyIndex <= 0) return;
-    isUndoRedo.current = true;
+    if (!hasLoadedRef.current) return;
+    pushHistory(rfNodes, rfEdges);
     useWorkflowStore.getState().undo();
-    setTimeout(() => { isUndoRedo.current = false; }, 50);
+    applyHistory();
   }
 
   function redo() {
-    if (historyIndex >= history.length - 1) return;
-    isUndoRedo.current = true;
+    if (!hasLoadedRef.current) return;
+    pushHistory(rfNodes, rfEdges);
     useWorkflowStore.getState().redo();
-    setTimeout(() => { isUndoRedo.current = false; }, 50);
+    applyHistory();
   }
 
   // ── Duplicate ───────────────────────────────────────────────────────────
@@ -357,13 +357,9 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
         data: { ...n.data, id, onChange: handleNodeChange },
       };
     });
-    setRfNodes((prev) => {
-      const next = [...prev.map((n) => ({ ...n, selected: false })), ...copies];
-      pendingHistoryRef.current = { nodes: next, edges: rfEdges };
-      return next;
-    });
+    setRfNodes((prev) => [...prev.map((n) => ({ ...n, selected: false })), ...copies]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [getNodes, rfEdges, handleNodeChange]);
+  }, [getNodes, handleNodeChange]);
 
   // ── Keyboard shortcuts ──────────────────────────────────────────────────
 
@@ -372,9 +368,11 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
       const tag = (e.target as HTMLElement).tagName;
       const isTyping = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
 
-      if ((e.metaKey || e.ctrlKey) && e.key === "z") {
+      const shortcut = historyShortcut(e);
+      if (shortcut) {
+        if (isTyping) return; // leave the browser's own text undo alone
         e.preventDefault();
-        if (e.shiftKey) redo(); else undo();
+        if (shortcut === "redo") redo(); else undo();
         return;
       }
 
@@ -393,29 +391,14 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [toolMode, duplicateSelected]);
+  }); // no dependency list: the handler must always see the latest undo/redo
 
   // ── Auto-save ───────────────────────────────────────────────────────────
 
   useEffect(() => {
-    if (!hasLoadedRef.current || isUndoRedo.current || isLoadingRef.current) return;
+    if (!hasLoadedRef.current || isLoadingRef.current) return;
     const t = setTimeout(() => {
-      const graph = {
-        nodes: rfNodes.map((n) => ({
-          id: n.id,
-          type: n.data.type,
-          label: n.data.label,
-          config: { ...n.data.config, position: n.position },
-        })),
-        edges: rfEdges.map((e) => ({
-          id: e.id,
-          source: e.source,
-          sourceHandle: e.sourceHandle ?? null,
-          target: e.target,
-          targetHandle: e.targetHandle ?? null,
-        })),
-      };
+      const graph = serializeGraph(rfNodes, rfEdges);
       // Queue saves so an older request cannot land after a newer one.
       saveQueueRef.current = saveQueueRef.current.then(async () => {
         try {
@@ -548,11 +531,7 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
       position: pos,
       data: { id, type: type as never, label: type, config: {}, onChange: handleNodeChange },
     };
-    setRfNodes((prev) => {
-      const next = [...prev, newNode];
-      pendingHistoryRef.current = { nodes: next, edges: rfEdges };
-      return next;
-    });
+    setRfNodes((prev) => [...prev, newNode]);
   }
 
   // ── Scissors: cut edge ──────────────────────────────────────────────────
@@ -560,11 +539,7 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
   const onEdgeClick = useCallback(
     (_evt: React.MouseEvent, edge: RFEdge) => {
       if (toolMode !== "scissors") return;
-      setRfEdges((prev) => {
-        const next = prev.filter((e) => e.id !== edge.id);
-        pendingHistoryRef.current = { nodes: rfNodes, edges: next };
-        return next;
-      });
+      setRfEdges((prev) => prev.filter((e) => e.id !== edge.id));
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [toolMode, rfNodes]
@@ -627,11 +602,7 @@ function CanvasInner({ workflowId, imperativeRef }: CanvasInnerProps) {
 
       const newEdgeId = crypto.randomUUID();
       const newEdge = { ...params, id: newEdgeId, ...defaultEdgeOptions };
-      setRfEdges((prev) => {
-        const next = addEdge(newEdge, prev);
-        pendingHistoryRef.current = { nodes: rfNodes, edges: next };
-        return next;
-      });
+      setRfEdges((prev) => addEdge(newEdge, prev));
       setFlashEdgeId(newEdgeId);
       setTimeout(() => setFlashEdgeId(null), 300);
     },

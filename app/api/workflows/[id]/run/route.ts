@@ -6,6 +6,7 @@ import { orchestratorTask } from "@/lib/execution/trigger-tasks/orchestrator";
 import { graphSchema } from "@/lib/validators/workflow";
 import { runWorkflowSchema } from "@/lib/validators/run";
 import { sliceGraph, deriveScope } from "@/lib/execution/slice-graph";
+import { failRun } from "@/lib/execution/fail-run";
 
 import type { WorkflowGraph } from "@/lib/types/workflow";
 import type { BaseNode } from "@/lib/types/node";
@@ -103,28 +104,37 @@ export async function POST(
     );
   }
 
-  // Create NodeRun rows for every node in the execution graph
-  await prisma.nodeRun.createMany({
-    data: graph.nodes.map((node: BaseNode) => ({
+  let triggerRunId: string;
+  try {
+    // Create NodeRun rows for every node in the execution graph
+    await prisma.nodeRun.createMany({
+      data: graph.nodes.map((node: BaseNode) => ({
+        workflowRunId: workflowRun.id,
+        nodeId: node.id,
+        nodeType: node.type,
+        nodeLabel: node.label,
+        status: "PENDING",
+      })),
+    });
+
+    // Trigger the orchestrator
+    const handle = await orchestratorTask.trigger({
       workflowRunId: workflowRun.id,
-      nodeId: node.id,
-      nodeType: node.type,
-      nodeLabel: node.label,
-      status: "PENDING",
-    })),
-  });
+      graph,
+    });
+    triggerRunId = handle.id;
+  } catch (err) {
+    console.error("Could not start run:", err);
+    await failRun(workflowRun.id, "Could not start the run").catch((e: unknown) =>
+      console.error("Could not mark the run as failed:", e)
+    );
+    return Response.json({ error: "Could not start the run. Try again." }, { status: 502 });
+  }
 
-  // Trigger the orchestrator
-  const triggerHandle = await orchestratorTask.trigger({
-    workflowRunId: workflowRun.id,
-    graph,
-  });
-
-  // Persist the Trigger.dev run handle for status polling
-  await prisma.workflowRun.update({
-    where: { id: workflowRun.id },
-    data: { triggerRunId: triggerHandle.id },
-  });
+  // The worker is already running, so a failure here must not fail the run
+  await prisma.workflowRun
+    .update({ where: { id: workflowRun.id }, data: { triggerRunId } })
+    .catch((e: unknown) => console.warn("Could not save the Trigger.dev run ID:", e));
 
   return Response.json({ runId: workflowRun.id, scope });
 }
