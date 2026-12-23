@@ -40,7 +40,7 @@ export async function POST(req: Request) {
     }
     await tx.uploadEvent.create({ data: { userId } });
     return true;
-  });
+  }, { maxWait: 10_000, timeout: 15_000 });
   if (!allowed) {
     return Response.json({ error: "Upload limit reached. Try again later." }, { status: 429 });
   }
